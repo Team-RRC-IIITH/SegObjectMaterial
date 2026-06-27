@@ -1,2 +1,16 @@
 # SegObjectMaterial
 Material Segmentation using foundational models for robotic grasping
+
+## Architecture
+![image](./assests/arch.png)
+
+## Citation
+```
+@inproceedings{lin2026harnessing,
+  title={Harnessing the power of foundation models for accurate material classification},
+  author={Lin, Qingran and Yang, Fengwei and Zhu, Chaolun},
+  booktitle={Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition},
+  pages={3636--3645},
+  year={2026}
+}
+```
