@@ -1,19 +1,20 @@
 [workspace]
-name = "dual-stream-material-classifier"
+name = "SegObjectMaterial : dual-stream-material-classifier"
 version = "0.1.0"
 description = "Dual-stream foundation model pipeline for material classification"
 authors = ["Soumo Roy"]
-channels = ["conda-forge", "pytorch", "nvidia"]
+channels = ["pytorch", "nvidia", "conda-forge"]
 platforms = ["linux-64"]
 
 [dependencies]
-python = ">=3.10,<3.11"
-pytorch = ">=2.2.0"
-torchvision = ">=0.17.0"
+python = "3.10.*"
+pytorch = "==2.2.1"
+torchvision = "==0.17.1"
 pytorch-cuda = "12.1.*"
 transformers = ">=4.48.0"
 accelerate = ">=0.30.0"
 bitsandbytes = ">=0.42.0"
+pip = "*"
 
 [pypi-dependencies]
 openai = "*"
