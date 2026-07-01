@@ -2,7 +2,13 @@
 Material Segmentation using foundational models for robotic grasping
 
 ## Architecture
-![image](./assests/arch.png)
+![image](./assests/arch_v2.png)
+
+## Run
+```
+pixi shell
+python3 main.py
+```
 
 ## Citation
 ```
