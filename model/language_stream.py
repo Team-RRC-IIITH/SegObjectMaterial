@@ -1,4 +1,3 @@
-import token
 import torch
 from PIL import Image
 from transformers import Qwen2_5_VLForConditionalGeneration, AutoProcessor, CLIPTextModel, AutoTokenizer, BitsAndBytesConfig

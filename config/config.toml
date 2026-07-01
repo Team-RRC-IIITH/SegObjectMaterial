@@ -1,0 +1,20 @@
+[data]
+dataset_type = "apple_dms"
+image_dir = ""
+mask_dir = ""
+labels_file = ""
+tensor_cache_dir = "./tensor_cache_dir"
+
+[model]
+vision_dim = 768
+language_dim = 512
+num_classes = 10 
+
+[training]
+batch_size = 32
+learning_rate = 5e-5
+epochs = 50
+tensor_log_dir = "./runs/material_classification_experiment"
+
+[inference]
+checkpoint_path = "./checkpoints/best_model.pth"
