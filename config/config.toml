@@ -1,8 +1,8 @@
 [data]
 dataset_type = "apple_dms"
-image_dir = ""
+image_dir = "/scratch2/Dense-Material-Segmentation/ml-dms-dataset/DMS_v1/images"
 mask_dir = ""
-labels_file = ""
+labels_file = "/scratch2/Dense-Material-Segmentation/ml-dms-dataset/DMS_v1/labels"
 tensor_cache_dir = "./tensor_cache_dir"
 
 [model]
