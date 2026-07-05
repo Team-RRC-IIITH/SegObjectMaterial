@@ -10,6 +10,16 @@ pixi shell
 python3 main.py
 ```
 
+## Train
+```
+python3 train.py
+```
+
+## Infer
+```
+python3 infer.py
+```
+
 ## Citation
 ```
 @inproceedings{lin2026harnessing,
