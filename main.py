@@ -1,8 +1,8 @@
 import torch
 from PIL import Image
-from vision_stream import VisionStreamExtractor
-from language_stream import LanguageStreamExtractor
-from fusion_classifier import MaterialClassificationHead
+from src.vision_stream import VisionStreamExtractor
+from src.language_stream import LanguageStreamExtractor
+from src.fusion_classifier import MaterialClassificationHead
 
 def run_pipeline():
     dummy_image = Image.new("RGB", (300, 300), color="gray")

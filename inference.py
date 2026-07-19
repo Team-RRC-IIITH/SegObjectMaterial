@@ -2,10 +2,11 @@ import torch
 import torch.nn.functional as F
 import tomllib
 from PIL import Image
-from model.vision_stream import VisionStreamExtractor
-from model.language_stream import LanguageStreamExtractor
-from model.fusion_classifier import MaterialClassificationHead
+from src.vision_stream import VisionStreamExtractor
+from src.language_stream import LanguageStreamExtractor
+from src.fusion_classifier import MaterialClassificationHead
 import os
+import argparse
 
 class MaterialInferencePipeline:
     def __init__(self, config_path: str = "config/config.toml") -> None:
@@ -80,4 +81,57 @@ if __name__ == "__main__":
     # Example execution interface call
     # infer_engine = MaterialInferencePipeline()
     # predicted_class = infer_engine.predict_material("sample_img.jpg", "sample_mask.png")
-    pass
+    
+    parser = argparse.ArgumentParser(
+        description="Dual-Stream Material Classification Inference Engine"
+    )
+    
+    # Config setup
+    parser.add_argument(
+        "--config", 
+        type=str, 
+        default="config.toml", 
+        help="Path to the TOML configuration file containing model configurations"
+    )
+    
+    # Target files for prediction
+    parser.add_argument(
+        "--image", 
+        type=str, 
+        required=True, 
+        help="Path to the specific raw target RGB image file (.jpg)"
+    )
+    parser.add_argument(
+        "--mask", 
+        type=str, 
+        required=True, 
+        help="Path to the corresponding single-channel binary mask file (.png)"
+    )
+    
+    args = parser.parse_args()
+    
+    # Hardcoded classes definition mapping to your dataset indices
+    # You can update this to match the DMS Apple target metrics
+    CLASS_LABELS = ["plastic", 
+                    "metal", 
+                    "wood", 
+                    "fabric", 
+                    "ceramic", 
+                    "glass", 
+                    "rubber", 
+                    "paper", 
+                    "leather", 
+                    "stone"]
+    
+    # Initialize engine
+    infer_engine = MaterialInferencePipeline(config_path=args.config)
+    
+    # Execute matching score logic
+    predicted_idx, probabilities = infer_engine.predict_material(
+        image_path=args.image, 
+        mask_path=args.mask
+    )
+    
+    print("\n=== Inference Result ===")
+    print(f"Predicted Material Class: {CLASS_LABELS[predicted_idx]} (Index: {predicted_idx})")
+    print(f"Confidence Score: {probabilities[0][predicted_idx].item() * 100:.2f}%")

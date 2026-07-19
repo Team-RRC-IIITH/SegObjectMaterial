@@ -6,9 +6,10 @@ from torch.utils.data import DataLoader
 from torch.utils.tensorboard import SummaryWriter
 import tomllib
 import os
+import argparse
 
 from utils.dataset import SerializedTensorDataset
-from model.fusion_classifier import MaterialClassificationHead
+from src.fusion_classifier import MaterialClassificationHead
 
 def train_pipeline(config_path: str = "config/config.toml"):
     with open(config_path, "rb") as f:
@@ -76,4 +77,18 @@ def train_pipeline(config_path: str = "config/config.toml"):
     print("Traning phase finished execution")
     
 if __name__ == "__main__":
-    train_pipeline()   
+    parser = argparse.ArgumentParser(
+        description="Dual-Stream Material Classification Training Script"
+    )
+    
+    parser.add_argument(
+        "--config", 
+        type=str, 
+        default="config.toml", 
+        help="Path to the TOML configuration file containing dataset and model parameters"
+    )
+    
+    args = parser.parse_args()
+    
+    # Run the training pipeline with the targeted configuration file
+    train_pipeline(config_path=args.config)  
