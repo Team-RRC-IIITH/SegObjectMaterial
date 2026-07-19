@@ -6,6 +6,7 @@ import torch
 import numpy as np
 from PIL import Image
 from tqdm import tqdm
+import argparse
 
 # Grounding DINO and SAM official imports
 from groundingdino.util.inference import Model as GroundingDINOModel
@@ -75,4 +76,100 @@ class GroundedSAMPreprocessor:
         sam_box = np.array([cx - bw/2, cy - bh/2, cx + bw/2, cy + bh/2])
         
         # predict mask via SAM
+        self.sam_predictor.set_image(image_cv2)
+        masks, _, _ = self.sam_predictor.predict(
+            box = sam_box,
+            multimask_output=False # We only want the best single mask
+        )
         
+        # format binary mask
+        binary_mask = (masks[0] * 255).astype(np.uint8)
+        return binary_mask
+ 
+    def process_dataset(self, input_dir: str, output_dir: str, text_prompt: str = "foreground object"):
+        """
+        Iterates over the dataset, generates masks, and saves them to disk.
+        """
+        os.makedirs(output_dir, exist_ok=True)
+        
+        # Grab all JPG files in the target directory
+        image_paths = glob.glob(os.path.join(input_dir, "*.jpg"))
+        
+        print(f"Found {len(image_paths)} images. Starting extraction...")
+        
+        for img_path in tqdm(image_paths, desc="Generating Masks"):
+            filename = os.path.basename(img_path)
+            mask_filename = filename.replace(".jpg", ".png")
+            mask_output_path = os.path.join(output_dir, mask_filename)
+            
+            # Skip if already processed
+            if os.path.exists(mask_output_path):
+                continue
+            
+            # generate and save mask
+            binary_mask = self.generate_binary_mask(img_path, text_prompt)
+            Image.fromarray(binary_mask).save(mask_output_path)
+            
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(
+        description="Grounded-SAM Offline Mask Preprocessing Script"
+    )
+    
+    # Define required directory paths
+    parser.add_argument(
+        "--image_dir", 
+        type=str, 
+        required=True, 
+        help="Path to the directory containing raw JPG images"
+    )
+    parser.add_argument(
+        "--output_dir", 
+        type=str, 
+        required=True, 
+        help="Path to the directory where generated PNG masks will be stored"
+    )
+    
+    # Define model asset paths
+    parser.add_argument(
+        "--gdino_config", 
+        type=str, 
+        default="groundingdino/config/GroundingDINO_SwinT_OGC.py", 
+        help="Path to GroundingDINO configuration file"
+    )
+    parser.add_argument(
+        "--gdino_weights", 
+        type=str, 
+        default="groundingdino_swint_ogc.pth", 
+        help="Path to GroundingDINO checkpoint file"
+    )
+    parser.add_argument(
+        "--sam_weights", 
+        type=str, 
+        default="sam_vit_h_4b8939.pth", 
+        help="Path to Segment Anything Model checkpoint file"
+    )
+    
+    # Tuning configurations
+    parser.add_argument(
+        "--prompt", 
+        type=str, 
+        default="object", 
+        help="Text prompt text for Grounding DINO to segment"
+    )
+    
+    args = parser.parse_args()
+
+    # Initialize Preprocessor using parsed arguments
+    preprocessor = GroundedSAMPreprocessor(
+        gdino_config_path=args.gdino_config,
+        gdino_weights_path=args.gdino_weights,
+        sam_weights_path=args.sam_weights,
+        sam_type="vit_h"
+    )
+    
+    # Execute batch process
+    preprocessor.process_dataset(
+        input_dir=args.image_dir, 
+        output_dir=args.output_dir, 
+        text_prompt=args.prompt
+    )       
