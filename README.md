@@ -12,13 +12,30 @@ python3 main.py
 
 ## Train
 ```
-python3 train.py
+pixi run python3 train.py --config configs/configs.toml
 ```
 
 ## Infer
 ```
-python3 infer.py
+pixi run python3 infer.py --config config.toml --image test_samples/sample_001.jpg --mask test_samples/sample_001.png
 ```
+
+## Preprocessing GroundedSAM
+```
+pixi run python3 preprocess_masks.py --image_dir /path/to/dms_apple/images --output_dir ./masks --prompt "objects"
+```
+
+## Classes
+- plastic 
+- metal 
+- wood
+- fabric 
+- ceramic 
+- glass 
+- rubber 
+- paper 
+- leather 
+- stone
 
 ## Citation
 ```
