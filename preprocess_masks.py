@@ -1,6 +1,5 @@
 import os
 import glob
-from FunSegGraph.GroundingDINO.groundingdino.models import GroundingDINO
 import cv2
 import torch
 import numpy as np
@@ -29,7 +28,7 @@ class GroundedSAMPreprocessor:
         self.device = device
         
         print("Loading Grounding DINO")
-        self.grounding_dino = GroundingDINO(
+        self.grounding_dino = GroundingDINOModel(
             model_config_path=gdino_config_path,
             model_checkpoint_path=gdino_weights_path,
             device=self.device
@@ -54,26 +53,23 @@ class GroundedSAMPreprocessor:
         image_cv2 = cv2.cvtColor(image_cv2, cv2.COLOR_BGR2RGB)
         
         # Returns boxes in [cx, cy, w, h] normalized format
-        boxes, logits, phrases = self.grounding_dino.predict_with_classes(
+        # This returns a single supervision.Detections object
+        detections = self.grounding_dino.predict_with_classes(
             image=image_cv2,
             classes=[text_prompt],
             box_threshold=box_threshold,
             text_threshold=text_threshold
         )
         
-        if len(boxes) == 0:
+        if len(detections) == 0:
             # if no objects in found, return blank mask 
             return np.zeros(image_cv2.shape[:2], dtype=np.uint8)
         
         # take the box with the highest confidence
-        highest_conf_idx = logits.argmax().item()
-        best_box = boxes[highest_conf_idx]
+        highest_conf_idx = np.argmax(detections.confidence)
         
-        # convert normalized [cx, cy, w, h] to absolute [x_min, y_min, x_max, y_max]
-        h, w, _ = image_cv2.shape
-        best_box = best_box.numpy() * np.array([w, h, w, h])
-        cx, cy, bw, bh = best_box
-        sam_box = np.array([cx - bw/2, cy - bh/2, cx + bw/2, cy + bh/2])
+        # detections.xyxy provides absolute coordinates [x_min, y_min, x_max, y_max] natively
+        sam_box = detections.xyxy[highest_conf_idx]
         
         # predict mask via SAM
         self.sam_predictor.set_image(image_cv2)
@@ -133,19 +129,19 @@ if __name__ == "__main__":
     parser.add_argument(
         "--gdino_config", 
         type=str, 
-        default="groundingdino/config/GroundingDINO_SwinT_OGC.py", 
+        default="/scratch2/Rath/clutt3r-seg-full/third_party/Grounded-Segment-Anything/GroundingDINO/groundingdino/config/GroundingDINO_SwinT_OGC.py", 
         help="Path to GroundingDINO configuration file"
     )
     parser.add_argument(
         "--gdino_weights", 
         type=str, 
-        default="groundingdino_swint_ogc.pth", 
+        default="weights/groundingdino_swint_ogc.pth", 
         help="Path to GroundingDINO checkpoint file"
     )
     parser.add_argument(
         "--sam_weights", 
         type=str, 
-        default="sam_vit_h_4b8939.pth", 
+        default="weights/sam_vit_h_4b8939.pth", 
         help="Path to Segment Anything Model checkpoint file"
     )
     
