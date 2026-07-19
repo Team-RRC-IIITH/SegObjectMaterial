@@ -21,6 +21,7 @@ pixi run python3 infer.py --config config.toml --image test_samples/sample_001.j
 ```
 
 ## Preprocessing GroundedSAM
+- also do remeber to replace the paths of the weights accordingly
 ```
 pixi run python3 preprocess_masks.py --image_dir /path/to/dms_apple/images --output_dir ./masks --prompt "objects"
 ```
@@ -36,6 +37,9 @@ pixi run python3 preprocess_masks.py --image_dir /path/to/dms_apple/images --out
 - paper 
 - leather 
 - stone
+
+## Download the weights from
+- [SAM checkpoint](https://huggingface.co/HCMUE-Research/SAM-vit-h/blob/main/sam_vit_h_4b8939.pth) and [GroundingDINO](https://huggingface.co/ShilongLiu/GroundingDINO/blob/main/groundingdino_swint_ogc.pth)
 
 ## Citation
 ```
