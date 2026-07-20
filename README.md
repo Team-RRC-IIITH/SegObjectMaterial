@@ -10,6 +10,7 @@ Material Segmentation using foundational models for robotic grasping
 ```
 export TORCH_HOME=/scratch2/soumo_roy/.cache/torch
 export PIXI_CACHE_DIR=/scratch2/soumo_roy/.cache/pixi
+export HF_HOME=/scratch2/soumo_roy/.cache/huggingface
 ```
 
 ## Serialization Step
