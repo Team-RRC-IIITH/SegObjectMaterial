@@ -4,10 +4,10 @@ Material Segmentation using foundational models for robotic grasping
 ## Architecture
 ![image](./assests/arch_v2.png)
 
-## Run
+## Serialization Step
+- The `MaterialClassificationHead` cannot train directly on raw images; it requires the offline tensor features.
 ```
-pixi shell
-python3 main.py
+pixi run python run_serialization.py --config configs/config.toml
 ```
 
 ## Train
