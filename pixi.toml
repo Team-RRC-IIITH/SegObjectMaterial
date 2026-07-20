@@ -1,5 +1,5 @@
 [workspace]
-name = "SegObjectMaterial : dual-stream-material-classifier"
+name = "SegObjectMaterial"
 version = "0.1.0"
 description = "Dual-stream foundation model pipeline for material classification"
 authors = ["Soumo Roy"]
@@ -15,6 +15,9 @@ transformers = ">=4.48.0"
 accelerate = ">=0.30.0"
 bitsandbytes = ">=0.42.0"
 pip = "*"
+tensorboard = ">=2.20.0,<3"
+setuptools = ">=83.0.0,<84"
+tomli = ">=2.4.1,<3"
 
 [pypi-dependencies]
 openai = "*"

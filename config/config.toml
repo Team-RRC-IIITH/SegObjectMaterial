@@ -1,9 +1,9 @@
 [data]
 dataset_type = "apple_dms"
-image_dir = "/scratch2/Dense-Material-Segmentation/ml-dms-dataset/DMS_v1/images"
-mask_dir = ""
-labels_file = "/scratch2/Dense-Material-Segmentation/ml-dms-dataset/DMS_v1/labels"
-tensor_cache_dir = "./tensor_cache_dir"
+image_dir = "/scratch2/Dense-Material-Segmentation/images"
+mask_dir = "/scratch2/SegObjectMaterial/masks"
+labels_file = "/scratch2/Dense-Material-Segmentation/labels"
+tensor_cache_dir = "/scratch2/SegObjectMaterial/tensor_cache_dir"
 
 [model]
 vision_dim = 768
@@ -14,7 +14,7 @@ num_classes = 10
 batch_size = 32
 learning_rate = 5e-5
 epochs = 50
-tensor_log_dir = "./runs/material_classification_experiment"
+tensor_log_dir = "/scratch2/SegObjectMaterial/runs/material_classification_experiment"
 
 [inference]
-checkpoint_path = "./checkpoints/best_model.pth"
+checkpoint_path = "/scratch2/SegObjectMaterial/checkpoints/best_model.pth"

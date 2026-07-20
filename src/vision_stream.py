@@ -1,10 +1,8 @@
-from multiprocessing import process
-from typing import Self
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from PIL import Image
-from interfaces import FeatureExtractor
+from src.interfaces import FeatureExtractor
 from torchvision import transforms
 
 class VisionStreamExtractor(FeatureExtractor):

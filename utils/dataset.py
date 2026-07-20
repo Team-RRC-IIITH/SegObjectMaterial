@@ -1,10 +1,11 @@
 import os
 import json
-from SegObjectMaterial.model import language_stream, vision_stream
+from src.language_stream import LanguageStreamExtractor
+from src.vision_stream import VisionStreamExtractor
 import torch
 from torch.utils.data import Dataset
 from PIL import Image
-import tomllib
+import tomli as tomllib
 
 class MaterialDataset(Dataset):
     """
@@ -55,12 +56,22 @@ class SerializedTensorDataset(Dataset):
     def __init__(self, cache_dir: str) -> None:
         self.cache_dir = cache_dir
         
+        # Check if the directory even exists
+        if not os.path.exists(cache_dir):
+            raise FileNotFoundError(f"Cache directory not found at: {os.path.abspath(cache_dir)}")
+        
         # Filter files by visual naming tags to count complete pairs
         self.file_basenames = [
             f.replace("_vision.pt", "") 
             for f in os.listdir(cache_dir) 
             if f.endswith("_vision.pt")
         ]
+        
+        if len(self.file_basenames) == 0:
+            raise ValueError(
+                f"No serialized tensor features found in '{os.path.abspath(cache_dir)}'. "
+                f"Please ensure you run 'run_serialization.py' first to extract your DINOv2 and CLIP features."
+            )
         
     def __len__(self):
         return len(self.file_basenames)

@@ -1,7 +1,7 @@
 import torch
 from PIL import Image
 from transformers import Qwen2_5_VLForConditionalGeneration, AutoProcessor, CLIPTextModel, AutoTokenizer, BitsAndBytesConfig
-from interfaces import FeatureExtractor
+from src.interfaces import FeatureExtractor
 
 class LanguageStreamExtractor(FeatureExtractor):
     def __init__(self, vlm_id: str = "Qwen/Qwen2.5-VL-7B-Instruct", 
