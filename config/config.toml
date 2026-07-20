@@ -1,8 +1,8 @@
 [data]
 dataset_type = "apple_dms"
 image_dir = "/scratch2/Dense-Material-Segmentation/images"
-mask_dir = "/scratch2/SegObjectMaterial/masks"
-labels_file = "/scratch2/Dense-Material-Segmentation/labels"
+mask_dir = "/scratch2/Dense-Material-Segmentation/labels"
+labels_file = "/scratch2/Dense-Material-Segmentation/labels/labels.json"
 tensor_cache_dir = "/scratch2/SegObjectMaterial/tensor_cache_dir"
 
 [model]
