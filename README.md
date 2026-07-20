@@ -4,6 +4,14 @@ Material Segmentation using foundational models for robotic grasping
 ## Architecture
 ![image](./assests/arch_v2.png)
 
+
+> [!WARNING]  
+> Please ensure you set the paths so that big checkpoints are downloaded in scratch.
+```
+export TORCH_HOME=/scratch2/soumo_roy/.cache/torch
+export PIXI_CACHE_DIR=/scratch2/soumo_roy/.cache/pixi
+```
+
 ## Serialization Step
 - The `MaterialClassificationHead` cannot train directly on raw images; it requires the offline tensor features.
 ```
