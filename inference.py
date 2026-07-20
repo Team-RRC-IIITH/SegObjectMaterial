@@ -1,6 +1,6 @@
 import torch
 import torch.nn.functional as F
-import tomllib
+import tomli as tomllib
 from PIL import Image
 from src.vision_stream import VisionStreamExtractor
 from src.language_stream import LanguageStreamExtractor
