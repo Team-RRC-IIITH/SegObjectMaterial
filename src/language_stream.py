@@ -46,12 +46,22 @@ class LanguageStreamExtractor(FeatureExtractor):
             }
         ]
         
-        text_prompt = self.vlm_processor.apply_chat_template(messages, tokenize=False, add_generational_prompts=True)
-        inputs = self.vlm_processor(images=image, texts=[text_prompt], return_tensors="pt").to(self.device)
+        # This automatically injects <|vision_start|><|image_pad|><|vision_end|> into the string
+        text_prompt = self.vlm_processor.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+        
+        # wrap the PIL image in a list
+        inputs = self.vlm_processor(
+            text=[text_prompt], 
+            images=[image], 
+            padding=True,
+            return_tensors="pt"
+        ).to(self.device)
         
         with torch.no_grad():
             # autoregressive generation
             generated_ids = self.vlm_model.generate(**inputs, max_new_tokens=64)
+            
+            # Trim the input prompt out of the generated output tokens
             generated_ids_trimmed = [out_ids[len(in_ids):] for in_ids, out_ids in zip(inputs.input_ids, generated_ids)]
             description_text = self.vlm_processor.batch_decode(generated_ids_trimmed, skip_special_tokens=True)[0]
             
