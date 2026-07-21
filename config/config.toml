@@ -14,6 +14,8 @@ num_classes = 10
 batch_size = 32
 learning_rate = 5e-5
 epochs = 50
+train_ratio = 0.8  # 80% for training
+val_ratio = 0.2    # 20% for validation
 tensor_log_dir = "/scratch2/SegObjectMaterial/runs/material_classification_experiment"
 
 [inference]
