@@ -15,12 +15,21 @@ export HF_HOME=/scratch2/soumo_roy/.cache/huggingface
 
 ## Serialization Step
 - The `MaterialClassificationHead` cannot train directly on raw images; it requires the offline tensor features.
+- keep in mind to run this on the server and since we cache the language embeddings, it can take some time
 ```
+tmux new -s Segmaterial
 pixi run python run_serialization.py --config configs/config.toml
+
+# when it is already running check by changing session tag
+tmux attach -t Segmaterial
+
+# Detach from inside a session: Ctrl + b then d
+# To scroll to see any errors: Ctrl + b, then [
 ```
 
 ## Train
 ```
+tmux new -s Segmaterial_train
 pixi run python3 train.py --config configs/configs.toml
 ```
 
