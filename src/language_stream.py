@@ -68,7 +68,13 @@ class LanguageStreamExtractor(FeatureExtractor):
             print(f"[VLM Output Reasoner]: {description_text}")
             
             # forward pas through frozen CLIP text model
-            clip_inputs = self.clip_tokenizer([description_text], padding=True, return_tensors="pt").to(self.device)
+            clip_inputs = self.clip_tokenizer(
+                [description_text], 
+                padding=True, 
+                truncation=True, 
+                max_length=77, 
+                return_tensors="pt"
+            ).to(self.device)
             text_outputs = self.clip_text_encoder(**clip_inputs)
             
             # use pooled output representation [pooler_output]
