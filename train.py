@@ -1,7 +1,7 @@
 import torch
 import torch.nn as nn
 import torch.optim as optim
-from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader, random_split
 from torch.utils.tensorboard import SummaryWriter
 import tomli as tomllib
 import os
@@ -15,8 +15,20 @@ def train_pipeline(config_path: str = "config/config.toml"):
         config = tomllib.load(f)
         
     cache_dir = config["data"]["tensor_cache_dir"]
-    dataset = SerializedTensorDataset(cache_dir=cache_dir)
-    dataloader = DataLoader(dataset, batch_size=config["training"]["batch_size"], shuffle=True)
+    full_dataset = SerializedTensorDataset(cache_dir=cache_dir)
+    
+    total_size = len(full_dataset)
+    train_size = int(total_size * config["training"]["train_ratio"])
+    val_size = total_size - train_size
+    
+    # Use a fixed generator seed for reproducibility across different runs
+    generator = torch.Generator().manual_seed(42)
+    train_dataset, val_dataset = random_split(full_dataset, [train_size, val_size], generator=generator)
+    
+    print(f"Dataset Split: {train_size} Training | {val_size} Validation")
+    
+    train_loader = DataLoader(train_dataset, batch_size=config["training"]["batch_size"], shuffle=True)
+    val_loader = DataLoader(val_dataset, batch_size=config["training"]["batch_size"], shuffle=False)
     
     model = MaterialClassificationHead(
         vision_dim=config["model"]["vision_dim"],
@@ -37,12 +49,12 @@ def train_pipeline(config_path: str = "config/config.toml"):
     global_step = 0
     
     print("Beginning Training Loop...")
-    model.train()
     
     for epoch in range(epochs):
-        running_loss = 0.0
+        model.train()
+        running_train_loss = 0.0
         
-        for batch_idx, (vis_features, lang_features, labels) in enumerate(dataloader):
+        for vis_features, lang_features, labels in train_loader:
             vis_features = vis_features.cuda()
             lang_features = lang_features.cuda()
             labels = labels.cuda()
@@ -56,21 +68,46 @@ def train_pipeline(config_path: str = "config/config.toml"):
             loss.backward()
             optimizer.step()
             
-            running_loss += loss.item()
+            running_train_loss += loss.item()
             
             # metrics to TensorBoard at step frequency
             writer.add_scalar("Loss/train_step", loss.item(), global_step)
             global_step += 1
             
-        epoch_loss = running_loss / len(dataloader)
-        writer.add_scaler("Loss/train_epoch", epoch_loss, epochs)
-        print(f"Epoch [{epoch+1}/{epochs}] - Loss: {epoch_loss:.4f}")
+        epoch_train_loss = running_train_loss / len(train_loader)
+        writer.add_scaler("Loss/train_epoch", epoch_train_loss, epochs)
+        
+        model.eval()
+        running_val_loss = 0.0
+        correct_preds = 0
+        
+        with torch.no_grad():
+            for vis_features, lang_features, labels in val_loader:
+                vis_features, lang_features, labels = vis_features.cuda(), lang_features.cuda(), labels.cuda()
+                
+                logits = model(vis_features, lang_features)
+                loss = criterion(logits, labels)
+                running_val_loss += loss.item()
+                
+                # Calculate accuracy
+                predictions = torch.argmax(logits, dim=-1)
+                correct_preds += (predictions == labels).sum().item()
+                
+        epoch_val_loss = running_val_loss / len(val_loader)
+        val_accuracy = correct_preds / val_size
+        
+        # Write validation metrics to TensorBoard
+        writer.add_scalar("Loss/val_epoch", epoch_val_loss, epoch)
+        writer.add_scalar("Accuracy/val_epoch", val_accuracy, epoch)
+        
+        print(f"Epoch [{epoch+1}/{epochs}] | Train Loss: {epoch_train_loss:.4f} | Val Loss: {epoch_val_loss:.4f} | Val Acc: {val_accuracy*100:.2f}%")    
         
         # Save checkpoints safely based on optimization milestones
-        if epoch_loss < best_loss:
-            best_loss = epoch_loss
-            os.makedirs("./checkpoints", exist_ok=True)
+        if epoch_val_loss < best_val_loss:
+            best_val_loss = epoch_val_loss
+            os.makedirs(os.path.dirname(config["inference"]["checkpoint_path"]), exist_ok=True)
             torch.save(model.state_dict(), config["inference"]["checkpoint_path"])
+            print(f"  -> New best model saved (Val Loss: {best_val_loss:.4f})")
             
     writer.close()
     print("Traning phase finished execution")
@@ -83,7 +120,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--config", 
         type=str, 
-        default="config.toml", 
+        default="config/config.toml", 
         help="Path to the TOML configuration file containing dataset and model parameters"
     )
     
