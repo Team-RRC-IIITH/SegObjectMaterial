@@ -44,6 +44,17 @@ pixi run python3 infer.py --config config.toml --image test_samples/sample_001.j
 pixi run python3 preprocess_masks.py --image_dir /path/to/dms_apple/images --output_dir ./masks --prompt "objects"
 ```
 
+## Model parameters
+- in the `config.toml` change the parameters as you need
+```
+batch_size = 32
+learning_rate = 5e-5
+epochs = 50
+train_ratio = 0.8  # 80% for training
+val_ratio = 0.2    # 20% for validation
+```
+- Loss function was `Cross entropy loss` with `Adam` optimizer
+
 ## Classes
 - plastic 
 - metal 
