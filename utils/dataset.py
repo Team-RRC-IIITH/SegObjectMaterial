@@ -165,8 +165,7 @@ def serialize_dataset_feature(raw_dataset, vision_stream, language_stream, outpu
     if hasattr(language_stream, "clip_text_encoder"): 
         language_stream.clip_text_encoder.eval()
     
-    for idx in range(len(raw_dataset)):
-        # raw_dataset now returns the isolated binary PIL image natively
+    for idx in tqdm(range(len(raw_dataset)), desc="Serializing Tensors", unit="sample"):# raw_dataset now returns the isolated binary PIL image natively
         image, mask_image, label, sample_id = raw_dataset[idx]
         
         vis_path = os.path.join(output_dir, f"{sample_id}_vision.pt")
@@ -175,9 +174,6 @@ def serialize_dataset_feature(raw_dataset, vision_stream, language_stream, outpu
         
         # If all three tensors already exist, skip the heavy model extraction
         if os.path.exists(vis_path) and os.path.exists(lang_path) and os.path.exists(label_path):
-            # Print occasionally to show it is fast-forwarding
-            if idx % 5000 == 0:
-                print(f"Fast-forwarding... [{idx}/{len(raw_dataset)}] already processed.")
             continue
         
         # Convert the isolated PIL mask into a float tensor [H, W]
@@ -192,8 +188,5 @@ def serialize_dataset_feature(raw_dataset, vision_stream, language_stream, outpu
         torch.save(vis_feat.cpu(), os.path.join(output_dir, f"{sample_id}_vision.pt"))
         torch.save(lang_feat.cpu(), os.path.join(output_dir, f"{sample_id}_language.pt"))
         torch.save(torch.tensor(label, dtype=torch.long), os.path.join(output_dir, f"{sample_id}_label.pt"))
-        
-        if idx % 100 == 0:
-            print(f"Progress: [{idx}/{len(raw_dataset)}] sets serialized.")
             
     print("Pre-computation completed successfully.")
