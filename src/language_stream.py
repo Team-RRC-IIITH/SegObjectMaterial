@@ -65,7 +65,7 @@ class LanguageStreamExtractor(FeatureExtractor):
             generated_ids_trimmed = [out_ids[len(in_ids):] for in_ids, out_ids in zip(inputs.input_ids, generated_ids)]
             description_text = self.vlm_processor.batch_decode(generated_ids_trimmed, skip_special_tokens=True)[0]
             
-            print(f"[VLM Output Reasoner]: {description_text}")
+            # print(f"[VLM Output Reasoner]: {description_text}")
             
             # forward pas through frozen CLIP text model
             clip_inputs = self.clip_tokenizer(
