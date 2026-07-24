@@ -9,12 +9,17 @@ class LanguageStreamExtractor(FeatureExtractor):
         super().__init__()
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         
-        print(f"Loading Local VLM in 4-bit: {vlm_id}...")
+        print(f"Loading Local VLM in 8-bit: {vlm_id}...")
+        
+        # 4 bit quantization
+        # bnb_config = BitsAndBytesConfig(
+        #     load_in_4bits = True,
+        #     bnb_4bit_compute_dtype = torch.float16,
+        #     bnb_4bit_quant_type="nf4"
+        # )
         
         bnb_config = BitsAndBytesConfig(
-            load_in_4bits = True,
-            bnb_4bit_compute_dtype = torch.float16,
-            bnb_4bit_quant_type="nf4"
+            load_in_8bit=True, # Upgraded from 4-bit
         )
         
         self.vlm_model = Qwen2_5_VLForConditionalGeneration.from_pretrained(
