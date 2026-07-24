@@ -7,7 +7,7 @@ tensor_cache_dir = "/scratch2/SegObjectMaterial/tensor_cache_dir"
 
 [model]
 vision_dim = 768
-language_dim = 512
+language_dim = 768
 num_classes = 10 
 
 [training]
@@ -16,7 +16,7 @@ learning_rate = 5e-5
 epochs = 50
 train_ratio = 0.8  # 80% for training
 val_ratio = 0.2    # 20% for validation
-tensor_log_dir = "/scratch2/SegObjectMaterial/runs/material_classification_experiment"
+tensorboard_log_dir = "/scratch2/SegObjectMaterial/runs/material_classification_experiment"
 
 [inference]
 checkpoint_path = "/scratch2/SegObjectMaterial/checkpoints/best_model.pth"

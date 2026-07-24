@@ -55,6 +55,11 @@ def train_pipeline(config_path: str = "config/config.toml"):
         running_train_loss = 0.0
         
         for vis_features, lang_features, labels in train_loader:
+            # print(f"Vision Tensor Shape : {vis_features.shape}")
+            # print(f"Language Tensor Shape : {lang_features.shape}")
+            # print(f"Fused Total Dim : {vis_features.shape[1] + lang_features.shape[1]}")
+            # break
+
             vis_features = vis_features.cuda()
             lang_features = lang_features.cuda()
             labels = labels.cuda()
@@ -75,7 +80,7 @@ def train_pipeline(config_path: str = "config/config.toml"):
             global_step += 1
             
         epoch_train_loss = running_train_loss / len(train_loader)
-        writer.add_scaler("Loss/train_epoch", epoch_train_loss, epochs)
+        writer.add_scalar("Loss/train_epoch", epoch_train_loss, epochs)
         
         model.eval()
         running_val_loss = 0.0
