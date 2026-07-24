@@ -150,7 +150,7 @@ class SerializedTensorDataset(Dataset):
         label = torch.load(os.path.join(self.cache_dir, f"{basename}_label.pt"))
         
         # remove batch singleton dimension often added during extraction [1, Dim] -> [Dim]
-        return vis_emb.squeeze(0), lang_emb.sqeeze(0), label
+        return vis_emb.squeeze(0), lang_emb.squeeze(0), label
     
 def serialize_dataset_feature(raw_dataset, vision_stream, language_stream, output_dir):
     """
@@ -168,6 +168,17 @@ def serialize_dataset_feature(raw_dataset, vision_stream, language_stream, outpu
     for idx in range(len(raw_dataset)):
         # raw_dataset now returns the isolated binary PIL image natively
         image, mask_image, label, sample_id = raw_dataset[idx]
+        
+        vis_path = os.path.join(output_dir, f"{sample_id}_vision.pt")
+        lang_path = os.path.join(output_dir, f"{sample_id}_language.pt")
+        label_path = os.path.join(output_dir, f"{sample_id}_label.pt")
+        
+        # If all three tensors already exist, skip the heavy model extraction
+        if os.path.exists(vis_path) and os.path.exists(lang_path) and os.path.exists(label_path):
+            # Print occasionally to show it is fast-forwarding
+            if idx % 5000 == 0:
+                print(f"Fast-forwarding... [{idx}/{len(raw_dataset)}] already processed.")
+            continue
         
         # Convert the isolated PIL mask into a float tensor [H, W]
         mask_np = np.array(mask_image)
