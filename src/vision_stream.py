@@ -4,6 +4,7 @@ import torch.nn.functional as F
 from PIL import Image
 from src.interfaces import FeatureExtractor
 from torchvision import transforms
+import numpy as np
 
 class VisionStreamExtractor(FeatureExtractor):
     def __init__(self) -> None:
@@ -25,43 +26,63 @@ class VisionStreamExtractor(FeatureExtractor):
             transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]),
         ])
             
-    # def _apply_mask(self, image: Image.Image, mask: torch.Tensor) -> Image.Image:
-    #     """
-    #     Applies a semantic mask to the input image, blacking out the background.
-    #     """
-    #     # In a full Grounded-SAM setup, execute grounding queries here.
-    #     # For this modular block, we assume the mask is pre-computed or passed.
-    #     return image # Placeholder for mask overlay logic
-    
-    def extract_features(self, image: Image.Image, mask: torch.Tensor = None) -> torch.Tensor:
+    def extract_features(self, images, mask: torch.Tensor = None) -> torch.Tensor:
         """
-        Extracts dense DINOv2 features, downsamples the mask to 32x32, 
-        and performs explicit masked max-pooling.
+        Extracts dense visual embeddings for a batch of PIL images and corresponding masks.
+        
+        Args:
+            images: A single PIL Image or a list of PIL Images [B].
+            mask: A FloatTensor mask [B, H, W] or [B, 1, H, W].
+        Returns:
+            torch.Tensor: Visual embeddings tensor [B, vision_dim].
         """
-        tensor_img = self.transform(image).unsqueeze(0).to(self.device)
+        
+        # Normalize input to always be a list of PIL Images
+        if not isinstance(images, list):
+            images = [images]
+            
+        # Apply torchvision transforms to each image and stack into batch: [B, 3, H, W]
+        tensor_imgs = torch.stack([self.transform(img) for img in images]).to(self.device)
         
         # Ensure mask is structured as [1, 1, H, W] for interpolation
-        if mask.ndim == 2:
-            mask = mask.unsqueeze(0).unsqueeze(0)
-        elif mask.ndim == 3:
-            mask = mask.unsqueeze(0)
-        
-        # downsample binary mask M to 32x32 patch resolution grid
-        mask_32 = F.interpolate(mask.float(), size=(32, 32), mode="nearest").to(self.device)
-        mask_flat = mask_32.view(1, 1024, 1) # Flatten to [Batch, Num_Patches, 1]
+        if mask is not None:
+            if not isinstance(mask, list):
+                mask = [mask]
+
+            target_size = tensor_imgs.shape[-2:]  # (H_target, W_target)
+            processed_masks = []
+
+            for m in mask:
+                if isinstance(m, torch.Tensor):
+                    m_tensor = m.float()
+                else:  # PIL Image or np.ndarray
+                    m_tensor = torch.from_numpy(np.array(m) > 0).float()
+
+                # Add batch and channel dims for interpolation: [1, 1, H, W]
+                if m_tensor.dim() == 2:
+                    m_tensor = m_tensor.unsqueeze(0).unsqueeze(0)
+                elif m_tensor.dim() == 3:
+                    m_tensor = m_tensor.unsqueeze(0)
+
+                # Resize mask to match DINO's transformed resolution
+                m_resized = F.interpolate(m_tensor, size=target_size, mode="nearest")
+                processed_masks.append(m_resized.squeeze(0))  # [1, H_target, W_target]
+
+            # Stack into a unified batch tensor: [B, 1, H_target, W_target]
+            mask_batch = torch.stack(processed_masks).to(self.device)
+
+            # Apply background blackout
+            tensor_imgs = tensor_imgs * mask_batch
         
         with torch.no_grad():
             # Extract features from DINOv2
             # DINOv2 returns patch tokens or global cls token depending on method called
-            outputs = self.backbone.forward_features(tensor_img)
-            patch_tokens = outputs["x_norm_patchtokens"] # Shape: [Batch, Num_Patches, Embedding_Dim]
-            
-            # element wise masking: set background patches to a large negative value
-            # so that they are ignored using max-pooling
-            masked_patches = patch_tokens * mask_flat
-            masked_patches = masked_patches.masked_fill(mask_flat == 0, float('-inf'))
-            
-            # Global Max Pooling over the spatial/patch dimension as requested by the paper
-            vision_embedding = torch.max(masked_patches, dim=1)[0] # Shape: [1, Embedding_Dim]
-            
-        return vision_embedding
+            features = self.backbone(tensor_imgs)
+            # Extract standard CLS token output if backbone returns a dictionary
+            if isinstance(features, dict):
+                if "x_norm_clstoken" in features:
+                    features = features["x_norm_clstoken"]
+                elif "last_hidden_state" in features:
+                    features = features["last_hidden_state"][:, 0, :]
+
+        return features
