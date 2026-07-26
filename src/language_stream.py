@@ -18,14 +18,19 @@ class LanguageStreamExtractor(FeatureExtractor):
         #     bnb_4bit_quant_type="nf4"
         # )
         
-        bnb_config = BitsAndBytesConfig(
-            load_in_8bit=True, # Upgraded from 4-bit
-        )
+        # 8 bit quantization 
+        # bnb_config = BitsAndBytesConfig(
+        #     load_in_8bit=True, # Upgraded from 4-bit
+        # )
         
         self.vlm_model = Qwen2_5_VLForConditionalGeneration.from_pretrained(
-            vlm_id, quantization_config=bnb_config, device_map="auto"
+            vlm_id,
+            torch_dtype=torch.bfloat16,  # Use bfloat16 or 8-bit config
+            attn_implementation="sdpa",
+            device_map="auto"
         )
         self.vlm_processor = AutoProcessor.from_pretrained(vlm_id)
+        self.vlm_processor.tokenizer.padding_side = "left"
         
         print(f"Loading Text Encoder: {clip_id}...")
         self.clip_tokenizer = AutoTokenizer.from_pretrained(clip_id)
@@ -35,29 +40,29 @@ class LanguageStreamExtractor(FeatureExtractor):
         for param in self.clip_text_encoder.parameters():
             param.requires_grad = False
             
-    def extract_features(self, image: Image.Image, prompt: str = "Describe the material of the foreground object.") -> torch.Tensor:
+    def extract_features(self, images: list, prompt: str = "Describe the material of the foreground object.") -> torch.Tensor:
         """
         Generates textual descriptions from the image using the local VLM,
         then encodes the text via the CLIP Text Encoder.
         """
-        # Formulate structural multimodal prompt for Qwen2.5-VL
-        messages = [
-            {
-                "role": "user",
-                "content": [
-                    {"type": "image", "image": image},
-                    {"type": "text", "text": prompt}
-                ]
-            }
-        ]
         
-        # This automatically injects <|vision_start|><|image_pad|><|vision_end|> into the string
-        text_prompt = self.vlm_processor.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+        # Build batched prompts (Native resolution preserved)
+        text_prompts = []
+        for _ in images:
+            msg = [
+                {"role": "user", 
+                 "content": [
+                     {"type": "image"}, 
+                     {"type": "text", "text": prompt}
+                     ]
+                 }
+                ]
+            text_prompts.append(self.vlm_processor.apply_chat_template(msg, tokenize=False, add_generation_prompt=True))
         
         # wrap the PIL image in a list
         inputs = self.vlm_processor(
-            text=[text_prompt], 
-            images=[image], 
+            text=text_prompts, 
+            images=images, 
             padding=True,
             return_tensors="pt"
         ).to(self.device)
@@ -68,13 +73,13 @@ class LanguageStreamExtractor(FeatureExtractor):
             
             # Trim the input prompt out of the generated output tokens
             generated_ids_trimmed = [out_ids[len(in_ids):] for in_ids, out_ids in zip(inputs.input_ids, generated_ids)]
-            description_text = self.vlm_processor.batch_decode(generated_ids_trimmed, skip_special_tokens=True)[0]
+            description_texts = self.vlm_processor.batch_decode(generated_ids_trimmed, skip_special_tokens=True)
             
             # print(f"[VLM Output Reasoner]: {description_text}")
             
             # forward pas through frozen CLIP text model
             clip_inputs = self.clip_tokenizer(
-                [description_text], 
+                description_texts, 
                 padding=True, 
                 truncation=True, 
                 max_length=77, 
