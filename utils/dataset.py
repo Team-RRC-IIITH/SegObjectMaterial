@@ -3,7 +3,7 @@ import json
 from src.language_stream import LanguageStreamExtractor
 from src.vision_stream import VisionStreamExtractor
 import torch
-from torch.utils.data import Dataset
+from torch.utils.data import Dataset, DataLoader
 from PIL import Image
 import tomli as tomllib
 from tqdm import tqdm
@@ -152,7 +152,11 @@ class SerializedTensorDataset(Dataset):
         # remove batch singleton dimension often added during extraction [1, Dim] -> [Dim]
         return vis_emb.squeeze(0), lang_emb.squeeze(0), label
     
-def serialize_dataset_feature(raw_dataset, vision_stream, language_stream, output_dir):
+def custom_collate(batch):
+    images, mask_images, labels, sample_ids = zip(*batch)
+    return list(images), list(mask_images), list(labels), list(sample_ids)
+    
+def serialize_dataset_feature(raw_dataset, vision_stream, language_stream, output_dir, batch_size=8):
     """
     Utility loop to process raw data through frozen foundation models exactly once,
     saving outputs to disk to minimize training epoch overhead.
@@ -160,33 +164,38 @@ def serialize_dataset_feature(raw_dataset, vision_stream, language_stream, outpu
     os.makedirs(output_dir, exist_ok=True)
     print(f"Beginning dataset feature serialization to {output_dir}...")
     
+    dataloader = DataLoader(
+        raw_dataset,
+        batch_size=batch_size,
+        shuffle=False,
+        num_workers=4,
+        collate_fn=custom_collate
+    )
+    
     if hasattr(vision_stream, "backbone"): 
         vision_stream.backbone.eval()
     if hasattr(language_stream, "clip_text_encoder"): 
         language_stream.clip_text_encoder.eval()
     
-    for idx in tqdm(range(len(raw_dataset)), desc="Serializing Tensors", unit="sample"):# raw_dataset now returns the isolated binary PIL image natively
-        image, mask_image, label, sample_id = raw_dataset[idx]
-        
-        vis_path = os.path.join(output_dir, f"{sample_id}_vision.pt")
-        lang_path = os.path.join(output_dir, f"{sample_id}_language.pt")
-        label_path = os.path.join(output_dir, f"{sample_id}_label.pt")
-        
-        # If all three tensors already exist, skip the heavy model extraction
-        if os.path.exists(vis_path) and os.path.exists(lang_path) and os.path.exists(label_path):
+    for images, masks, labels, sample_ids in tqdm(dataloader, desc="Serializing Batches"):
+        # Resume logic applied over the batch
+        batch_needs_processing = False
+        for sid in sample_ids:
+            if not (os.path.exists(f"{output_dir}/{sid}_vision.pt") and os.path.exists(f"{output_dir}/{sid}_language.pt") and os.path.exists(f"{output_dir}/{sid}_labels.pt")):
+                batch_needs_processing = True
+                break
+                
+        if not batch_needs_processing:
             continue
         
-        # Convert the isolated PIL mask into a float tensor [H, W]
-        mask_np = np.array(mask_image)
-        mask_tensor = torch.from_numpy(mask_np > 0).float()
-        
         with torch.no_grad():
-            vis_feat = vision_stream.extract_features(image, mask=mask_tensor)
-            lang_feat = language_stream.extract_features(image)
+            vis_feats = vision_stream.extract_features(images, mask=masks)
+            lang_feats = language_stream.extract_features(images)
         
-        # Save individual item states to disk
-        torch.save(vis_feat.cpu(), os.path.join(output_dir, f"{sample_id}_vision.pt"))
-        torch.save(lang_feat.cpu(), os.path.join(output_dir, f"{sample_id}_language.pt"))
-        torch.save(torch.tensor(label, dtype=torch.long), os.path.join(output_dir, f"{sample_id}_label.pt"))
+        # Save individual files to disk
+        for i, sid in enumerate(sample_ids):
+            torch.save(vis_feats[i].cpu(), os.path.join(output_dir, f"{sid}_vision.pt"))
+            torch.save(lang_feats[i].cpu(), os.path.join(output_dir, f"{sid}_language.pt"))
+            torch.save(torch.tensor(labels[i], dtype=torch.long), os.path.join(output_dir, f"{sid}_label.pt"))
             
     print("Pre-computation completed successfully.")
