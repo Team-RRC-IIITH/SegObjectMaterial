@@ -36,7 +36,7 @@ def train_pipeline(config_path: str = "config/config.toml"):
         config=config                            # Automatically tracks all your hyperparameters
     )
     
-    train_loader = DataLoader(train_dataset, batch_size=config["training"]["batch_size"], shuffle=True)
+    train_loader = DataLoader(train_dataset, batch_size=config["training"]["batch_size"], shuffle=True, drop_last=True)
     val_loader = DataLoader(val_dataset, batch_size=config["training"]["batch_size"], shuffle=False)
     
     model = MaterialClassificationHead(
@@ -76,6 +76,12 @@ def train_pipeline(config_path: str = "config/config.toml"):
 
             vis_features = vis_features.cuda()
             lang_features = lang_features.cuda()
+            
+            if not torch.isfinite(vis_features).all():
+                raise ValueError("Corrupted vision features (NaN or Inf) detected!")
+            if not torch.isfinite(lang_features).all():
+                raise ValueError("Corrupted language features (NaN or Inf) detected!")
+            
             labels = labels.cuda()
             
             if torch.isnan(vis_features).any():
@@ -86,6 +92,12 @@ def train_pipeline(config_path: str = "config/config.toml"):
             # forward execution
             optimizer.zero_grad()
             logits = model(vis_features, lang_features)
+            
+            if not torch.isfinite(logits).all():
+                print(f"Logits blew up at step {global_step}!")
+                print(f"Max logit value: {logits.max().item()}")
+                raise ValueError("Logits became NaN/Inf.")
+            
             loss = criterion(logits, labels)
             
             # optimization step
