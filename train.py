@@ -6,6 +6,7 @@ from torch.utils.tensorboard import SummaryWriter
 import tomli as tomllib
 import os
 import argparse
+import wandb
 
 from utils.dataset import SerializedTensorDataset
 from src.fusion_classifier import MaterialClassificationHead
@@ -27,7 +28,15 @@ def train_pipeline(config_path: str = "config/config.toml"):
     
     print(f"Dataset Split: {train_size} Training | {val_size} Validation")
     
-    train_loader = DataLoader(train_dataset, batch_size=config["training"]["batch_size"], shuffle=True)
+    wandb.init(
+        project="material-classification",       # Groups all your experiments together
+        name="offline-baseline-vitb-clip",       # Name of this specific run
+        notes="Testing baseline fusion of DINOv2 and Qwen/CLIP on cached tensors.",
+        tags=["baseline", "rrc", "iiith", "offline-cache"],
+        config=config                            # Automatically tracks all your hyperparameters
+    )
+    
+    train_loader = DataLoader(train_dataset, batch_size=config["training"]["batch_size"], shuffle=True, drop_last=True)
     val_loader = DataLoader(val_dataset, batch_size=config["training"]["batch_size"], shuffle=False)
     
     model = MaterialClassificationHead(
@@ -35,6 +44,8 @@ def train_pipeline(config_path: str = "config/config.toml"):
         language_dim=config["model"]["language_dim"],
         num_classes=config["model"]["num_classes"]
     ).cuda()
+    
+    wandb.watch(model, log="all", log_freq=10)
     
     criterion = nn.CrossEntropyLoss()
     optimizer = optim.AdamW(model.parameters(), 
@@ -45,14 +56,17 @@ def train_pipeline(config_path: str = "config/config.toml"):
     writer = SummaryWriter(log_dir=config["training"]["tensorboard_log_dir"])
     
     epochs = config["training"]["epochs"]
-    best_loss = float('inf')
     global_step = 0
     
     print("Beginning Training Loop...")
     
+    best_val_loss = float('inf')
+    
     for epoch in range(epochs):
         model.train()
         running_train_loss = 0.0
+        correct_train = 0
+        total_train = 0
         
         for vis_features, lang_features, labels in train_loader:
             # print(f"Vision Tensor Shape : {vis_features.shape}")
@@ -62,24 +76,55 @@ def train_pipeline(config_path: str = "config/config.toml"):
 
             vis_features = vis_features.cuda()
             lang_features = lang_features.cuda()
+            
+            if not torch.isfinite(vis_features).all():
+                raise ValueError("Corrupted vision features (NaN or Inf) detected!")
+            if not torch.isfinite(lang_features).all():
+                raise ValueError("Corrupted language features (NaN or Inf) detected!")
+            
             labels = labels.cuda()
+            
+            if torch.isnan(vis_features).any():
+                raise ValueError("NaN detected in vision features! Your cached DINO tensors are corrupted.")
+            if torch.isnan(lang_features).any():
+                raise ValueError("NaN detected in language features! Your cached CLIP tensors are corrupted.")
             
             # forward execution
             optimizer.zero_grad()
             logits = model(vis_features, lang_features)
+            
+            if not torch.isfinite(logits).all():
+                print(f"Logits blew up at step {global_step}!")
+                print(f"Max logit value: {logits.max().item()}")
+                raise ValueError("Logits became NaN/Inf.")
+            
             loss = criterion(logits, labels)
             
             # optimization step
             loss.backward()
+            
+            # Prevents gradients from exploding past a maximum norm of 1.0
+            torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
+            
             optimizer.step()
             
             running_train_loss += loss.item()
+            
+            # index of the highest logit predicted class
+            _, predicted = torch.max(logits, 1)
+            
+            # Add the batch size to the total count
+            total_train += labels.size(0)
+            
+            # Add the number of correct predictions in this batch
+            correct_train += (predicted == labels).sum().item()
             
             # metrics to TensorBoard at step frequency
             writer.add_scalar("Loss/train_step", loss.item(), global_step)
             global_step += 1
             
         epoch_train_loss = running_train_loss / len(train_loader)
+        train_accuracy = correct_train / total_train
         writer.add_scalar("Loss/train_epoch", epoch_train_loss, epochs)
         
         model.eval()
@@ -104,6 +149,14 @@ def train_pipeline(config_path: str = "config/config.toml"):
         # Write validation metrics to TensorBoard
         writer.add_scalar("Loss/val_epoch", epoch_val_loss, epoch)
         writer.add_scalar("Accuracy/val_epoch", val_accuracy, epoch)
+        
+        wandb.log({
+            "train/loss": epoch_train_loss,
+            "train/accuracy": train_accuracy, 
+            "val/loss": epoch_val_loss,
+            "val/accuracy": val_accuracy,
+            "epoch": epoch
+        })
         
         print(f"Epoch [{epoch+1}/{epochs}] | Train Loss: {epoch_train_loss:.4f} | Val Loss: {epoch_val_loss:.4f} | Val Acc: {val_accuracy*100:.2f}%")    
         
@@ -133,3 +186,4 @@ if __name__ == "__main__":
     
     # Run the training pipeline with the targeted configuration file
     train_pipeline(config_path=args.config)  
+    wandb.finish()
