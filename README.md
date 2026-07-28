@@ -70,6 +70,22 @@ val_ratio = 0.2    # 20% for validation
 ## Download the weights from
 - [SAM checkpoint](https://huggingface.co/HCMUE-Research/SAM-vit-h/blob/main/sam_vit_h_4b8939.pth) and [GroundingDINO](https://huggingface.co/ShilongLiu/GroundingDINO/blob/main/groundingdino_swint_ogc.pth)
 
+## WandB login
+```
+pixi run wandb login
+```
+- chnage the wandb init
+```
+# Initialize the W&B run
+    wandb.init(
+        project="material-classification",       # Groups all your experiments together
+        name="offline-baseline-vitb-clip",       # Name of this specific run
+        notes="Testing baseline fusion of DINOv2 and Qwen/CLIP on cached tensors.",
+        tags=["baseline", "rrc", "iiith", "offline-cache"],
+        config=config                            # Automatically tracks all your hyperparameters
+    )
+```
+
 ## Citation
 ```
 @inproceedings{lin2026harnessing,
