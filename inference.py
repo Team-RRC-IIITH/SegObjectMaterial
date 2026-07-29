@@ -7,29 +7,29 @@ from src.language_stream import LanguageStreamExtractor
 from src.fusion_classifier import MaterialClassificationHead
 import os
 import argparse
+import json
 
 class MaterialInferencePipeline:
     def __init__(self, config_path: str = "config/config.toml") -> None:
         with open(config_path, "rb") as f:
             self.config = tomllib.load(f)
             
-        self.vision_extractor = VisionStreamExtractor(model_name="dinov2_vitl14")
+        self.vision_extractor = VisionStreamExtractor()
         self.language_extractor = LanguageStreamExtractor()
         
-        self.classifier = MaterialClassificationHead(
-            vision_dim=self.config["model"]["vision_dim"],
-            language_dim=self.config["model"]["language_dim"],
-            num_classes=self.config["model"]["num_classes"]
-        ).cuda()
+        self.model = MaterialClassificationHead(
+                vision_dim=self.config["model"]["vision_dim"],
+                language_dim=self.config["model"]["language_dim"],
+                num_classes=self.config["model"]["num_classes"]
+            ).cuda()
         
         checkpoint = self.config["inference"]["checkpoint_path"]
         if os.path.exists(checkpoint):
-            self.classifier.load_state_dict(torch.load(checkpoint))
+            self.model.load_state_dict(torch.load(checkpoint))
+            self.model.eval()
             print(f"Loaded trained weights from: {checkpoint}")
         else:
             print("[Warning] No model checkpoint discovered. Running inference with randomized weights.")
-            
-        self.classifier.eval()
         
     def predict_material(self, image_path: str, mask_path: str) -> int:
         """
@@ -41,15 +41,21 @@ class MaterialInferencePipeline:
         # perform non-trainable feature encoding calculations
         with torch.no_grad():
             # Extract from vision module (internally applies max pooling)
-            vis_emb = self.vision_extractor.extract_features(image, mask=torch.tensor(mask))
+            vis_emb = self.vision_extractor.extract_features(image, mask=mask)
             # Extract from textual reasoner module
             lang_emb = self.language_extractor.extract_features(image)
             
             # Generate logits using classification layer weights
-            logits = self.classifier(vis_emb.cuda(), lang_emb.cuda())
-            prediction = torch.argmax(logits, dim=-1)
+            logits = self.model(vis_emb, lang_emb)
             
-        return prediction.item()
+            #  Calculate probabilities using softmax
+            probabilities = F.softmax(logits, dim=-1)
+            
+            # Get the index of the highest probability
+            predicted_idx = torch.argmax(probabilities, dim=-1).item()
+            
+            # Converting probabilities to a standard Python list for easy reading
+            return predicted_idx, probabilities.squeeze().tolist()
     
 def inference_step(vision_extractor, clip_tokenizer, clip_text_encoder, classifier, raw_image, mask, class_descriptions):
     """
@@ -78,10 +84,6 @@ def inference_step(vision_extractor, clip_tokenizer, clip_text_encoder, classifi
     return predicted_class.item(), probabilities
     
 if __name__ == "__main__":
-    # Example execution interface call
-    # infer_engine = MaterialInferencePipeline()
-    # predicted_class = infer_engine.predict_material("sample_img.jpg", "sample_mask.png")
-    
     parser = argparse.ArgumentParser(
         description="Dual-Stream Material Classification Inference Engine"
     )
@@ -90,7 +92,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--config", 
         type=str, 
-        default="config.toml", 
+        default="config/config.toml", 
         help="Path to the TOML configuration file containing model configurations"
     )
     
@@ -108,20 +110,20 @@ if __name__ == "__main__":
         help="Path to the corresponding single-channel binary mask file (.png)"
     )
     
+    # Dynamic Labels Argument
+    parser.add_argument(
+        "--classes", 
+        type=str, 
+        required=True, 
+        help="Path to the JSON file containing the dataset class mapping"
+    )
+    
     args = parser.parse_args()
     
-    # Hardcoded classes definition mapping to your dataset indices
-    # You can update this to match the DMS Apple target metrics
-    CLASS_LABELS = ["plastic", 
-                    "metal", 
-                    "wood", 
-                    "fabric", 
-                    "ceramic", 
-                    "glass", 
-                    "rubber", 
-                    "paper", 
-                    "leather", 
-                    "stone"]
+    # Load classes dynamically from the "names" array in your JSON structure
+    with open(args.classes, "r") as f:
+        class_mapping = json.load(f)
+        CLASS_LABELS = class_mapping["names"]
     
     # Initialize engine
     infer_engine = MaterialInferencePipeline(config_path=args.config)
@@ -134,4 +136,4 @@ if __name__ == "__main__":
     
     print("\n=== Inference Result ===")
     print(f"Predicted Material Class: {CLASS_LABELS[predicted_idx]} (Index: {predicted_idx})")
-    print(f"Confidence Score: {probabilities[0][predicted_idx].item() * 100:.2f}%")
+    print(f"Confidence Score: {probabilities[predicted_idx] * 100:.2f}%")

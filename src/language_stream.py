@@ -45,6 +45,8 @@ class LanguageStreamExtractor(FeatureExtractor):
         Generates textual descriptions from the image using the local VLM,
         then encodes the text via the CLIP Text Encoder.
         """
+        if not isinstance(images, list):
+            images = [images]
         
         # Build batched prompts (Native resolution preserved)
         text_prompts = []
