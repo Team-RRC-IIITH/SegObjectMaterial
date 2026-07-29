@@ -135,7 +135,5 @@ if __name__ == "__main__":
     )
     
     print("\n=== Inference Result ===")
-    print(f"DEBUG: Model predicted index {predicted_idx}")
-    print(f"DEBUG: Length of CLASS_LABELS list is {len(CLASS_LABELS)}")
     print(f"Predicted Material Class: {CLASS_LABELS[predicted_idx]} (Index: {predicted_idx})")
     print(f"Confidence Score: {probabilities[predicted_idx] * 100:.2f}%")
