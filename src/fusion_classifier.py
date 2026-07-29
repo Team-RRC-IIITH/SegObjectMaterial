@@ -19,11 +19,11 @@ class MaterialClassificationHead(nn.Module):
             nn.Linear(fused_dim, 512),
             nn.BatchNorm1d(512),
             nn.GELU(),
-            nn.Dropout(p=0.3),
+            nn.Dropout(p=0.5),
             nn.Linear(512, 256),
             nn.BatchNorm1d(256),
             nn.GELU(),
-            nn.Dropout(p=0.3),
+            nn.Dropout(p=0.5),
             nn.Linear(256, num_classes) 
         )
         
