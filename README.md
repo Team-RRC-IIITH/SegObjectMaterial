@@ -37,6 +37,12 @@ pixi run python3 train.py --config configs/configs.toml
 ```
 pixi run python3 infer.py --config config.toml --image test_samples/sample_001.jpg --mask test_samples/sample_001.png --classes material_classes.json
 ```
+- This code above will give the result like
+```
+=== Inference Result ===
+Predicted Material Class: Paper (Index: 30)
+Confidence Score: 63.65%
+```
 
 ## Preprocessing GroundedSAM
 - also do remeber to replace the paths of the weights accordingly
