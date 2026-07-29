@@ -74,7 +74,7 @@ val_ratio = 0.2    # 20% for validation
 ```
 pixi run wandb login
 ```
-- chnage the wandb init
+- change the wandb init
 ```
 # Initialize the W&B run
     wandb.init(
@@ -85,6 +85,16 @@ pixi run wandb login
         config=config                            # Automatically tracks all your hyperparameters
     )
 ```
+- the result will look like
+```
+wandb: Run summary:
+wandb:          epoch 49
+wandb: train/accuracy 0.82297
+wandb:     train/loss 0.56523
+wandb:   val/accuracy 0.77531
+wandb:       val/loss 0.77264
+```
+![curves](./assests/loss_curves.png)
 
 ## Citation
 ```
