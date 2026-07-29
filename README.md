@@ -35,7 +35,7 @@ pixi run python3 train.py --config configs/configs.toml
 
 ## Infer
 ```
-pixi run python3 infer.py --config config.toml --image test_samples/sample_001.jpg --mask test_samples/sample_001.png
+pixi run python3 infer.py --config config.toml --image test_samples/sample_001.jpg --mask test_samples/sample_001.png --classes material_classes.json
 ```
 
 ## Preprocessing GroundedSAM
@@ -56,16 +56,65 @@ val_ratio = 0.2    # 20% for validation
 - Loss function was `Cross entropy loss` with `Adam` optimizer
 
 ## Classes
-- plastic 
-- metal 
-- wood
-- fabric 
-- ceramic 
-- glass 
-- rubber 
-- paper 
-- leather 
-- stone
+- "names": [
+    "No label",
+    "Animal skin",
+    "Bone/teeth/horn",
+    "Brickwork",
+    "Cardboard",
+    "Carpet/rug",
+    "Ceiling tile",
+    "Ceramic",
+    "Chalkboard/blackboard",
+    "Clutter",
+    "Concrete",
+    "Cork/corkboard",
+    "Engineered stone",
+    "Fabric/cloth",
+    "Fiberglass wool",
+    "Fire",
+    "Foliage",
+    "Food",
+    "Fur",
+    "Gemstone/quartz",
+    "Glass",
+    "Hair",
+    "I cannot tell",
+    "Ice",
+    "Leather",
+    "Liquid, non-water",
+    "Metal",
+    "Mirror",
+    "Not on list",
+    "Paint/plaster/enamel",
+    "Paper",
+    "Pearl",
+    "Photograph/painting",
+    "Plastic, clear",
+    "Plastic, non-clear",
+    "Rubber/latex",
+    "Sand",
+    "Skin/lips",
+    "Sky",
+    "Snow",
+    "Soap",
+    "Soil/mud",
+    "Sponge",
+    "Stone, natural",
+    "Stone, polished",
+    "Styrofoam",
+    "Tile",
+    "Wallpaper",
+    "Water",
+    "Wax",
+    "Whiteboard",
+    "Wicker",
+    "Wood",
+    "Wood, tree",
+    "Bad polygon",
+    "Multiple materials",
+    "Asphalt"
+  ]
 
 ## Download the weights from
 - [SAM checkpoint](https://huggingface.co/HCMUE-Research/SAM-vit-h/blob/main/sam_vit_h_4b8939.pth) and [GroundingDINO](https://huggingface.co/ShilongLiu/GroundingDINO/blob/main/groundingdino_swint_ogc.pth)
