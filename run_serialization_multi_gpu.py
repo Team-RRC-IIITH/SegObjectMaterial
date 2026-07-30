@@ -46,7 +46,7 @@ def main():
     # Create the DataLoader wrapping the dataset and sampler
     dataloader = DataLoader(
         raw_dataset, 
-        batch_size=config["caching"]["batch_size"], 
+        batch_size=config["training"]["batch_size"], 
         sampler=sampler, 
         drop_last=False 
     )
