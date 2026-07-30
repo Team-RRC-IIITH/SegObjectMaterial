@@ -51,11 +51,17 @@ def main():
         drop_last=False 
     )
     
-    # Initialize foundation model feature extraction systems strictly to local GPU
-    vision_extractor = VisionStreamExtractor().to(local_rank)
+    # Initialize foundation model feature extraction systems
+    vision_extractor = VisionStreamExtractor()
+    language_extractor = LanguageStreamExtractor()
+    
+    # Move the internal PyTorch models to the assigned local GPU
+    if hasattr(vision_extractor, "backbone"):
+        vision_extractor.backbone = vision_extractor.backbone.to(local_rank)
     vision_extractor.eval()
 
-    language_extractor = LanguageStreamExtractor().to(local_rank)
+    if hasattr(language_extractor, "clip_text_encoder"):
+        language_extractor.clip_text_encoder = language_extractor.clip_text_encoder.to(local_rank)
     language_extractor.eval()
     
     # Run the offline serialization utility loop, passing the DATALOADER instead of raw_dataset
