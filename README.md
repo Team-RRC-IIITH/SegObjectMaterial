@@ -158,7 +158,10 @@ wandb:       val/loss 0.77264
 ```
 rsync -avz /path/to/dataset user@destination_server_ip:/path/to/destination/
 ```
-- use `run_serilization_multi_GPU.py`
+- use `run_serilization_multi_GPU.py` and making sure to adjust the --nproc_per_node to match the exact number of GPUs
+```
+torchrun --nproc_per_node=3 run_serialization_multi_gpu.py --config config/config.toml
+```
 
 ## Citation
 ```
