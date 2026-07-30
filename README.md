@@ -62,6 +62,8 @@ val_ratio = 0.2    # 20% for validation
 - Loss function was `Cross entropy loss` with `Adam` optimizer
 
 ## Classes
+- This comes from the [DMS(Dense Material Segmentation Dataset)](https://github.com/apple/ml-dms-dataset)
+- Please download and setup the dataset after following the dataset setup instructions on the repo 
 - "names": [
     "No label",
     "Animal skin",
