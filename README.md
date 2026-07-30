@@ -153,6 +153,13 @@ wandb:       val/loss 0.77264
 ```
 ![curves](./assests/loss_curves.png)
 
+## multi GPU instructions
+- to transfer dataset to headless servers or SLURM servers use especially for large datasets
+```
+rsync -avz /path/to/dataset user@destination_server_ip:/path/to/destination/
+```
+- use `run_serilization_multi_GPU.py`
+
 ## Citation
 ```
 @inproceedings{lin2026harnessing,
