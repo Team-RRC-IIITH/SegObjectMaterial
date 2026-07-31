@@ -5,11 +5,17 @@ from PIL import Image
 from src.interfaces import FeatureExtractor
 from torchvision import transforms
 import numpy as np
+import os
 
 class VisionStreamExtractor(FeatureExtractor):
     def __init__(self) -> None:
         super().__init__()
-        self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        
+        # Fetch the assigned GPU rank (defaults to 0 for standard single-GPU inference)
+        local_rank = int(os.environ.get("LOCAL_RANK", 0))
+        
+        # Dynamically assign the correct GPU
+        self.device = torch.device(f"cuda:{local_rank}" if torch.cuda.is_available() else "cpu")
         
         # Load frozen DINOv2 backbone from torch hub
         self.backbone = torch.hub.load('facebookresearch/dinov2', 'dinov2_vitb14')
