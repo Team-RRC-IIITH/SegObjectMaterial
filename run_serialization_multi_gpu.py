@@ -15,6 +15,17 @@ local_rank = int(os.environ["LOCAL_RANK"])
 world_size = int(os.environ["WORLD_SIZE"])
 torch.cuda.set_device(local_rank)
 
+def custom_collate(batch):
+    """
+    Prevents PyTorch from attempting to tensor-stack raw PIL images.
+    Returns lists of PIL images, masks, labels, and IDs.
+    """
+    images = [item[0] for item in batch]
+    masks = [item[1] for item in batch]
+    labels = [item[2] for item in batch]
+    sample_ids = [item[3] for item in batch]
+    return images, masks, labels, sample_ids
+
 def main():
     parser = argparse.ArgumentParser(
         description="Dual-Stream Feature Serialization Pre-computation Script"
@@ -48,7 +59,8 @@ def main():
         raw_dataset, 
         batch_size=config["training"]["batch_size"], 
         sampler=sampler, 
-        drop_last=False 
+        drop_last=False,
+        collate_fn=custom_collate 
     )
     
     # Initialize foundation model feature extraction systems
