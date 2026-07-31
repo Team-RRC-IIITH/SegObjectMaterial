@@ -165,6 +165,7 @@ rsync -avz /path/to/dataset user@destination_server_ip:/path/to/destination/
 2. The physical GPU 1 becomes cuda:1 (Local Rank 1)
 3. The physical GPU 2 becomes cuda:2 (Local Rank 2)
 ```
+tmux new -s Segmaterial_caching
 CUDA_VISIBLE_DEVICES=0,1,2 torchrun --nproc_per_node=3 run_serialization_multi_gpu.py --config config/config.toml
 ```
 
