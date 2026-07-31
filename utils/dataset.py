@@ -199,3 +199,50 @@ def serialize_dataset_feature(raw_dataset, vision_stream, language_stream, outpu
             torch.save(torch.tensor(labels[i], dtype=torch.long), os.path.join(output_dir, f"{sid}_label.pt"))
             
     print("Pre-computation completed successfully.")
+    
+def serialize_dataset_feature_distributed(dataloader, vision_stream, language_stream, output_dir):
+    """
+    Distributed utility loop to process raw data through frozen foundation models.
+    Accepts a pre-configured DataLoader (with DistributedSampler) to enable multi-GPU extraction.
+    """
+    os.makedirs(output_dir, exist_ok=True)
+    
+    # Fetch local rank to prevent terminal clutter
+    local_rank = int(os.environ.get("LOCAL_RANK", 0))
+    
+    if local_rank == 0:
+        print(f"Beginning distributed dataset feature serialization to {output_dir}...")
+    
+    if hasattr(vision_stream, "backbone"): 
+        vision_stream.backbone.eval()
+    if hasattr(language_stream, "clip_text_encoder"): 
+        language_stream.clip_text_encoder.eval()
+        
+    # Add the GPU rank to the tqdm description to track progress on each device
+    iterator = tqdm(dataloader, desc=f"[GPU {local_rank}] Serializing")
+    
+    for images, masks, labels, sample_ids in iterator:
+        # Resume logic applied over the batch
+        batch_needs_processing = False
+        for sid in sample_ids:
+            if not (os.path.exists(f"{output_dir}/{sid}_vision.pt") and 
+                    os.path.exists(f"{output_dir}/{sid}_language.pt") and 
+                    os.path.exists(f"{output_dir}/{sid}_label.pt")):
+                batch_needs_processing = True
+                break
+                
+        if not batch_needs_processing:
+            continue
+        
+        with torch.no_grad():
+            vis_feats = vision_stream.extract_features(images, mask=masks)
+            lang_feats = language_stream.extract_features(images)
+        
+        # Save individual files to disk
+        for i, sid in enumerate(sample_ids):
+            torch.save(vis_feats[i].cpu(), os.path.join(output_dir, f"{sid}_vision.pt"))
+            torch.save(lang_feats[i].cpu(), os.path.join(output_dir, f"{sid}_language.pt"))
+            torch.save(torch.tensor(labels[i], dtype=torch.long), os.path.join(output_dir, f"{sid}_label.pt"))
+            
+    if local_rank == 0:
+        print("Distributed pre-computation completed successfully.")

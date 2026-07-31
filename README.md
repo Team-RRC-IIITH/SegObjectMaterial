@@ -62,6 +62,8 @@ val_ratio = 0.2    # 20% for validation
 - Loss function was `Cross entropy loss` with `Adam` optimizer
 
 ## Classes
+- This comes from the [DMS(Dense Material Segmentation Dataset)](https://github.com/apple/ml-dms-dataset)
+- Please download and setup the dataset after following the dataset setup instructions on the repo 
 - "names": [
     "No label",
     "Animal skin",
@@ -150,6 +152,22 @@ wandb:   val/accuracy 0.77531
 wandb:       val/loss 0.77264
 ```
 ![curves](./assests/loss_curves.png)
+
+## multi GPU instructions
+- to transfer dataset to headless servers or SLURM servers use especially for large datasets
+```
+rsync -avz /path/to/dataset user@destination_server_ip:/path/to/destination/
+```
+- use `run_serilization_multi_GPU.py` and making sure to adjust the --nproc_per_node to match the exact number of GPUs
+- before running the code below remember to check the GPU which are free using `nvitop`
+- By setting `CUDA_VISIBLE_DEVICES=0,1,2` you are tricking your Python environment.
+1. The physical GPU 0 becomes cuda:0 (Local Rank 0)
+2. The physical GPU 1 becomes cuda:1 (Local Rank 1)
+3. The physical GPU 2 becomes cuda:2 (Local Rank 2)
+```
+tmux new -s Segmaterial_caching
+CUDA_VISIBLE_DEVICES=0,1,2 torchrun --nproc_per_node=3 run_serialization_multi_gpu.py --config config/config.toml
+```
 
 ## Citation
 ```

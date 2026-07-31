@@ -2,12 +2,18 @@ import torch
 from PIL import Image
 from transformers import Qwen2_5_VLForConditionalGeneration, AutoProcessor, CLIPTextModel, AutoTokenizer, BitsAndBytesConfig
 from src.interfaces import FeatureExtractor
+import os
 
 class LanguageStreamExtractor(FeatureExtractor):
     def __init__(self, vlm_id: str = "Qwen/Qwen2.5-VL-7B-Instruct", 
                  clip_id: str = "openai/clip-vit-large-patch14"):
         super().__init__()
-        self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        
+        # Fetch the assigned GPU rank (defaults to 0 for standard single-GPU inference)
+        local_rank = int(os.environ.get("LOCAL_RANK", 0))
+        
+        # Dynamically assign the correct GPU
+        self.device = torch.device(f"cuda:{local_rank}" if torch.cuda.is_available() else "cpu")
         
         print(f"Loading Local VLM in 8-bit: {vlm_id}...")
         
