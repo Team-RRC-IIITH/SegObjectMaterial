@@ -159,8 +159,13 @@ wandb:       val/loss 0.77264
 rsync -avz /path/to/dataset user@destination_server_ip:/path/to/destination/
 ```
 - use `run_serilization_multi_GPU.py` and making sure to adjust the --nproc_per_node to match the exact number of GPUs
+- before running the code below remember to check the GPU which are free using `nvitop`
+- By setting `CUDA_VISIBLE_DEVICES=0,1,2` you are tricking your Python environment.
+1. The physical GPU 0 becomes cuda:0 (Local Rank 0)
+2. The physical GPU 1 becomes cuda:1 (Local Rank 1)
+3. The physical GPU 2 becomes cuda:2 (Local Rank 2)
 ```
-torchrun --nproc_per_node=3 run_serialization_multi_gpu.py --config config/config.toml
+CUDA_VISIBLE_DEVICES=0,1,2 torchrun --nproc_per_node=3 run_serialization_multi_gpu.py --config config/config.toml
 ```
 
 ## Citation
