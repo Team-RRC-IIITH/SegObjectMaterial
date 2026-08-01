@@ -178,25 +178,30 @@ def serialize_dataset_feature(raw_dataset, vision_stream, language_stream, outpu
         language_stream.clip_text_encoder.eval()
     
     for images, masks, labels, sample_ids in tqdm(dataloader, desc="Serializing Batches"):
-        # Resume logic applied over the batch
-        batch_needs_processing = False
-        for sid in sample_ids:
-            if not (os.path.exists(f"{output_dir}/{sid}_vision.pt") and os.path.exists(f"{output_dir}/{sid}_language.pt") and os.path.exists(f"{output_dir}/{sid}_labels.pt")):
-                batch_needs_processing = True
-                break
-                
-        if not batch_needs_processing:
+        indices_to_process = [
+            i for i, sid in enumerate(sample_ids)
+            if not (
+                os.path.exists(os.path.join(output_dir, f"{sid}_vision.pt"))
+                and os.path.exists(os.path.join(output_dir, f"{sid}_language.pt"))
+                and os.path.exists(os.path.join(output_dir, f"{sid}_label.pt"))
+            )
+        ]
+        if not indices_to_process:
             continue
-        
+
+        batch_images = [images[i] for i in indices_to_process]
+        batch_masks = [masks[i] for i in indices_to_process]
+        batch_labels = [labels[i] for i in indices_to_process]
+        batch_ids = [sample_ids[i] for i in indices_to_process]
+
         with torch.no_grad():
-            vis_feats = vision_stream.extract_features(images, mask=masks)
-            lang_feats = language_stream.extract_features(images)
-        
-        # Save individual files to disk
-        for i, sid in enumerate(sample_ids):
+            vis_feats = vision_stream.extract_features(batch_images, mask=batch_masks)
+            lang_feats = language_stream.extract_features(batch_images)
+
+        for i, sid in enumerate(batch_ids):
             torch.save(vis_feats[i].cpu(), os.path.join(output_dir, f"{sid}_vision.pt"))
             torch.save(lang_feats[i].cpu(), os.path.join(output_dir, f"{sid}_language.pt"))
-            torch.save(torch.tensor(labels[i], dtype=torch.long), os.path.join(output_dir, f"{sid}_label.pt"))
+            torch.save(torch.tensor(batch_labels[i], dtype=torch.long), os.path.join(output_dir, f"{sid}_label.pt"))
             
     print("Pre-computation completed successfully.")
     
@@ -222,27 +227,30 @@ def serialize_dataset_feature_distributed(dataloader, vision_stream, language_st
     iterator = tqdm(dataloader, desc=f"[GPU {local_rank}] Serializing")
     
     for images, masks, labels, sample_ids in iterator:
-        # Resume logic applied over the batch
-        batch_needs_processing = False
-        for sid in sample_ids:
-            if not (os.path.exists(f"{output_dir}/{sid}_vision.pt") and 
-                    os.path.exists(f"{output_dir}/{sid}_language.pt") and 
-                    os.path.exists(f"{output_dir}/{sid}_label.pt")):
-                batch_needs_processing = True
-                break
-                
-        if not batch_needs_processing:
+        indices_to_process = [
+            i for i, sid in enumerate(sample_ids)
+            if not (
+                os.path.exists(os.path.join(output_dir, f"{sid}_vision.pt"))
+                and os.path.exists(os.path.join(output_dir, f"{sid}_language.pt"))
+                and os.path.exists(os.path.join(output_dir, f"{sid}_label.pt"))
+            )
+        ]
+        if not indices_to_process:
             continue
-        
+
+        batch_images = [images[i] for i in indices_to_process]
+        batch_masks = [masks[i] for i in indices_to_process]
+        batch_labels = [labels[i] for i in indices_to_process]
+        batch_ids = [sample_ids[i] for i in indices_to_process]
+
         with torch.no_grad():
-            vis_feats = vision_stream.extract_features(images, mask=masks)
-            lang_feats = language_stream.extract_features(images)
-        
-        # Save individual files to disk
-        for i, sid in enumerate(sample_ids):
+            vis_feats = vision_stream.extract_features(batch_images, mask=batch_masks)
+            lang_feats = language_stream.extract_features(batch_images)
+
+        for i, sid in enumerate(batch_ids):
             torch.save(vis_feats[i].cpu(), os.path.join(output_dir, f"{sid}_vision.pt"))
             torch.save(lang_feats[i].cpu(), os.path.join(output_dir, f"{sid}_language.pt"))
-            torch.save(torch.tensor(labels[i], dtype=torch.long), os.path.join(output_dir, f"{sid}_label.pt"))
+            torch.save(torch.tensor(batch_labels[i], dtype=torch.long), os.path.join(output_dir, f"{sid}_label.pt"))
             
     if local_rank == 0:
         print("Distributed pre-computation completed successfully.")
