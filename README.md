@@ -169,6 +169,78 @@ tmux new -s Segmaterial_caching
 CUDA_VISIBLE_DEVICES=0,1,2 torchrun --nproc_per_node=3 run_serialization_multi_gpu.py --config config/config.toml
 ```
 
+## evaluation
+- run `evaluate.py` on the both the dataset, you should get results like this
+- keep in mind to put the right configs and the paths
+```
+==================================================
+Evaluation Results on apple_dms
+==================================================
+Overall mIoU: 0.6263
+Overall mAcc: 0.7301
+Formatted Output (mIoU|mAcc): 0.63|0.73
+--------------------------------------------------
+Class-wise Accuracy:
+Class  0: 0.00
+Class  1: 0.64
+Class  2: 0.92
+Class  3: 0.88
+Class  4: 0.71
+Class  5: 0.92
+Class  6: 0.97
+Class  7: 0.79
+Class  8: 0.86
+Class  9: 0.58
+Class 10: 0.69
+Class 11: 0.25
+Class 12: 0.51
+Class 13: 0.92
+Class 14: 0.31
+Class 15: 0.69
+Class 16: 0.95
+Class 17: 0.80
+Class 18: 0.93
+Class 19: 0.29
+Class 20: 0.83
+Class 21: 0.94
+Class 22: 0.00
+Class 23: 0.64
+Class 24: 0.75
+Class 25: 0.63
+Class 26: 0.86
+Class 27: 0.83
+Class 28: 0.00
+Class 29: 0.92
+Class 30: 0.84
+Class 31: 0.13
+Class 32: 0.78
+Class 33: 0.66
+Class 34: 0.75
+Class 35: 0.68
+Class 36: 0.55
+Class 37: 0.95
+Class 38: 0.97
+Class 39: 0.82
+Class 40: 0.73
+Class 41: 0.74
+Class 42: 0.22
+Class 43: 0.77
+Class 44: 0.58
+Class 45: 0.38
+Class 46: 0.85
+Class 47: 0.88
+Class 48: 0.85
+Class 49: 0.72
+Class 50: 0.90
+Class 51: 0.82
+Class 52: 0.91
+Class 53: 0.72
+Class 54: 0.00
+Class 55: 0.00
+Class 56: 0.72
+==================================================
+```
+
 ## Citation
 ```
 @inproceedings{lin2026harnessing,
