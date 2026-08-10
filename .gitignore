@@ -5,3 +5,4 @@ tensor_cache_dir/
 runs/
 wandb/
 checkpoints/
+fmd_cache_dir/
