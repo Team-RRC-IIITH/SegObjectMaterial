@@ -34,14 +34,17 @@ pixi run python3 train.py --config configs/configs.toml
 ```
 
 ## Infer
+- please remeber to take the material classes from the config for seperate datasets
 ```
 pixi run python3 infer.py --config config.toml --image test_samples/sample_001.jpg --mask test_samples/sample_001.png --classes material_classes.json
 ```
 - This code above will give the result like
+
+![image](./demo/bottle.png)
 ```
 === Inference Result ===
-Predicted Material Class: Paper (Index: 30)
-Confidence Score: 63.65%
+Predicted Material Class: plastic (Index: 6)
+Confidence Score: 95.74%
 ```
 
 ## Preprocessing GroundedSAM
@@ -62,67 +65,9 @@ val_ratio = 0.2    # 20% for validation
 - Loss function was `Cross entropy loss` with `Adam` optimizer
 
 ## Classes
-- This comes from the [DMS(Dense Material Segmentation Dataset)](https://github.com/apple/ml-dms-dataset)
+- This comes from the [DMS(Dense Material Segmentation Dataset)](https://github.com/apple/ml-dms-dataset) and  [FMD(Flicker Material Dataset)](https://people.csail.mit.edu/lavanya/fmd.html)
 - Please download and setup the dataset after following the dataset setup instructions on the repo 
-- "names": [
-    "No label",
-    "Animal skin",
-    "Bone/teeth/horn",
-    "Brickwork",
-    "Cardboard",
-    "Carpet/rug",
-    "Ceiling tile",
-    "Ceramic",
-    "Chalkboard/blackboard",
-    "Clutter",
-    "Concrete",
-    "Cork/corkboard",
-    "Engineered stone",
-    "Fabric/cloth",
-    "Fiberglass wool",
-    "Fire",
-    "Foliage",
-    "Food",
-    "Fur",
-    "Gemstone/quartz",
-    "Glass",
-    "Hair",
-    "I cannot tell",
-    "Ice",
-    "Leather",
-    "Liquid, non-water",
-    "Metal",
-    "Mirror",
-    "Not on list",
-    "Paint/plaster/enamel",
-    "Paper",
-    "Pearl",
-    "Photograph/painting",
-    "Plastic, clear",
-    "Plastic, non-clear",
-    "Rubber/latex",
-    "Sand",
-    "Skin/lips",
-    "Sky",
-    "Snow",
-    "Soap",
-    "Soil/mud",
-    "Sponge",
-    "Stone, natural",
-    "Stone, polished",
-    "Styrofoam",
-    "Tile",
-    "Wallpaper",
-    "Water",
-    "Wax",
-    "Whiteboard",
-    "Wicker",
-    "Wood",
-    "Wood, tree",
-    "Bad polygon",
-    "Multiple materials",
-    "Asphalt"
-  ]
+- Material labels and their number mapping are in the `config` directory 
 
 ## Download the weights from
 - [SAM checkpoint](https://huggingface.co/HCMUE-Research/SAM-vit-h/blob/main/sam_vit_h_4b8939.pth) and [GroundingDINO](https://huggingface.co/ShilongLiu/GroundingDINO/blob/main/groundingdino_swint_ogc.pth)
@@ -173,72 +118,29 @@ CUDA_VISIBLE_DEVICES=0,1,2 torchrun --nproc_per_node=3 run_serialization_multi_g
 - run `evaluate.py` on the both the dataset, you should get results like this
 - keep in mind to put the right configs and the paths
 ```
+#run this
+pixi run python3 evaluate.py --config config/fmd_config.toml --cache_dir SegObjectMaterial/fmd_cache_dir --dataset_name FMD
+
 ==================================================
-Evaluation Results on apple_dms
+Evaluation Results on FMD
 ==================================================
-Overall mIoU: 0.6263
-Overall mAcc: 0.7301
-Formatted Output (mIoU|mAcc): 0.63|0.73
+Overall mIoU: 0.9704
+Overall mAcc: 0.9842
+Formatted Output (mIoU|mAcc): 0.97|0.98
 --------------------------------------------------
 Class-wise Accuracy:
-Class  0: 0.00
-Class  1: 0.64
-Class  2: 0.92
-Class  3: 0.88
-Class  4: 0.71
-Class  5: 0.92
-Class  6: 0.97
-Class  7: 0.79
-Class  8: 0.86
-Class  9: 0.58
-Class 10: 0.69
-Class 11: 0.25
-Class 12: 0.51
-Class 13: 0.92
-Class 14: 0.31
-Class 15: 0.69
-Class 16: 0.95
-Class 17: 0.80
-Class 18: 0.93
-Class 19: 0.29
-Class 20: 0.83
-Class 21: 0.94
-Class 22: 0.00
-Class 23: 0.64
-Class 24: 0.75
-Class 25: 0.63
-Class 26: 0.86
-Class 27: 0.83
-Class 28: 0.00
-Class 29: 0.92
-Class 30: 0.84
-Class 31: 0.13
-Class 32: 0.78
-Class 33: 0.66
-Class 34: 0.75
-Class 35: 0.68
-Class 36: 0.55
-Class 37: 0.95
-Class 38: 0.97
-Class 39: 0.82
-Class 40: 0.73
-Class 41: 0.74
-Class 42: 0.22
-Class 43: 0.77
-Class 44: 0.58
-Class 45: 0.38
-Class 46: 0.85
-Class 47: 0.88
-Class 48: 0.85
-Class 49: 0.72
-Class 50: 0.90
-Class 51: 0.82
-Class 52: 0.91
-Class 53: 0.72
-Class 54: 0.00
-Class 55: 0.00
-Class 56: 0.72
+    fabric: 0.91
+   foliage: 1.00
+     glass: 1.00
+   leather: 1.00
+     metal: 1.00
+     paper: 0.93
+   plastic: 1.00
+     stone: 1.00
+     water: 1.00
+      wood: 1.00
 ==================================================
+
 ```
 
 ## Citation

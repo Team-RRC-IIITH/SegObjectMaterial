@@ -48,11 +48,18 @@ def evaluate(config_path, cache_dir, dataset_name):
         
     print(f"Loading cached tensors for {dataset_name} from: {cache_dir}")
     try:
-        eval_dataset = SerializedTensorDataset(cache_dir=cache_dir)
+        full_dataset = SerializedTensorDataset(cache_dir=cache_dir)
     except Exception as e:
          print(f"Error loading dataset: {e}")
          print("Ensure you have run run_serialization.py for the FMD dataset first.")
          return
+     
+    total_size = len(full_dataset)
+    train_size = int(total_size * config["training"]["train_ratio"])
+    val_size = total_size - train_size
+    
+    generator = torch.Generator().manual_seed(42)
+    _, eval_dataset = torch.utils.data.random_split(full_dataset, [train_size, val_size], generator= generator)
      
     eval_loader = DataLoader(eval_dataset, 
                              batch_size=config["training"]["batch_size"], 
