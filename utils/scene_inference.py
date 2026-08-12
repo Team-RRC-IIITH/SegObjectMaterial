@@ -12,7 +12,7 @@ import matplotlib.cm as cm
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
 from src.vision_stream import VisionStreamExtractor
-from src.language_stream import LanguageStreamExtractor
+from src.language_stream_quantized import LanguageStreamExtractor
 from src.fusion_classifier import MaterialClassificationHead
 
 # Official GroundingDINO Imports
