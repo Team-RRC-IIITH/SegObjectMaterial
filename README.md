@@ -47,6 +47,12 @@ Predicted Material Class: plastic (Index: 6)
 Confidence Score: 95.74%
 ```
 - to visualize for the entire scene use `utils/scene_inference.py`
+- keep in mind to check the vram
+1. Qwen2.5-VL-7B (~7–14 GB VRAM depending on precision)
+2. SAM (vit_h) (~2.5 GB static + huge 1024x1024 activation maps)
+3. GroundingDINO (~1.5 GB)
+4. DINOv2 (ViT-B/14) (~1 GB)
+5. CLIP Text Encoder (~1.5 GB)
 ```
 # remember to change the paths in the bash file
 bash scene_inference.py
