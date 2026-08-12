@@ -33,7 +33,7 @@ tmux new -s Segmaterial_train
 pixi run python3 train.py --config configs/configs.toml
 ```
 
-## Infer
+## Inference
 - please remeber to take the material classes from the config for seperate datasets
 ```
 pixi run python3 infer.py --config config.toml --image test_samples/sample_001.jpg --mask test_samples/sample_001.png --classes material_classes.json
@@ -46,6 +46,12 @@ pixi run python3 infer.py --config config.toml --image test_samples/sample_001.j
 Predicted Material Class: plastic (Index: 6)
 Confidence Score: 95.74%
 ```
+- to visualize for the entire scene use `utils/scene_inference.py`
+```
+# remember to change the paths in the bash file
+bash scene_inference.py
+```
+![scene](./assests/output_image_v2.png)
 
 ## Preprocessing GroundedSAM
 - also do remeber to replace the paths of the weights accordingly
