@@ -33,7 +33,7 @@ tmux new -s Segmaterial_train
 pixi run python3 train.py --config configs/configs.toml
 ```
 
-## Infer
+## Inference
 - please remeber to take the material classes from the config for seperate datasets
 ```
 pixi run python3 infer.py --config config.toml --image test_samples/sample_001.jpg --mask test_samples/sample_001.png --classes material_classes.json
@@ -46,6 +46,18 @@ pixi run python3 infer.py --config config.toml --image test_samples/sample_001.j
 Predicted Material Class: plastic (Index: 6)
 Confidence Score: 95.74%
 ```
+- to visualize for the entire scene use `utils/scene_inference.py`
+- keep in mind to check the vram
+1. Qwen2.5-VL-7B (~7–14 GB VRAM depending on precision)
+2. SAM (vit_h) (~2.5 GB static + huge 1024x1024 activation maps)
+3. GroundingDINO (~1.5 GB)
+4. DINOv2 (ViT-B/14) (~1 GB)
+5. CLIP Text Encoder (~1.5 GB)
+```
+# remember to change the paths in the bash file
+bash scene_inference.sh
+```
+![scene](./assests/output_image_v2.png)
 
 ## Preprocessing GroundedSAM
 - also do remeber to replace the paths of the weights accordingly
@@ -56,7 +68,7 @@ pixi run python3 preprocess_masks.py --image_dir /path/to/dms_apple/images --out
 ## Model parameters
 - in the `config.toml` change the parameters as you need
 ```
-batch_size = 32
+batch_size = 8
 learning_rate = 5e-5
 epochs = 50
 train_ratio = 0.8  # 80% for training
