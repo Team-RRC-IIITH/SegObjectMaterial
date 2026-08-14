@@ -55,7 +55,7 @@ Confidence Score: 95.74%
 5. CLIP Text Encoder (~1.5 GB)
 ```
 # remember to change the paths in the bash file
-bash scene_inference.py
+bash scene_inference.sh
 ```
 ![scene](./assests/output_image_v2.png)
 
@@ -68,7 +68,7 @@ pixi run python3 preprocess_masks.py --image_dir /path/to/dms_apple/images --out
 ## Model parameters
 - in the `config.toml` change the parameters as you need
 ```
-batch_size = 32
+batch_size = 8
 learning_rate = 5e-5
 epochs = 50
 train_ratio = 0.8  # 80% for training
