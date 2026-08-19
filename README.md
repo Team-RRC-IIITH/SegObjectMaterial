@@ -155,6 +155,16 @@ Class-wise Accuracy:
 
 ```
 
+## Dataset analysis
+- the code for checking the data distribution is in `utils`
+```
+python analyse_dataset.py \
+    --labels path/to/your/dataset/labels.json \
+    --classes path/to/your/material_classes.json \
+    --output plots/
+```
+![plots](./utils/plots/dms_distribution.png)
+
 ## Citation
 ```
 @inproceedings{lin2026harnessing,
