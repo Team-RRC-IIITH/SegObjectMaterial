@@ -59,6 +59,14 @@ bash scene_inference.sh
 ```
 ![scene](./assests/output_image_v2.png)
 
+- for the material aware pointcloud with GT masks please use the below script in `utils`
+- the colour and material mapping will be in a file like `000000_frame_000001_GT_legend.json`
+```
+bash single_frame_gt_pcd.sh
+```
+![image](./assests/material_aware_pcd.png)
+
+
 ## Preprocessing GroundedSAM
 - also do remeber to replace the paths of the weights accordingly
 ```
