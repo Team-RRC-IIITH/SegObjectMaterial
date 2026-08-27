@@ -29,9 +29,9 @@ def train_pipeline(config_path: str = "config/config.toml"):
     print(f"Dataset Split: {train_size} Training | {val_size} Validation")
     
     wandb.init(
-        project="material-classification",       # Groups all your experiments together
-        name="offline-baseline-vitb-clip",       # Name of this specific run
-        notes="Testing baseline fusion of DINOv2 and Qwen/CLIP on cached tensors.",
+        project=config["logging"]["wandb_project"],       # Groups all your experiments together
+        name=config["logging"]["wandb_run_name"],      # Name of this specific run
+        notes="Testing baseline fusion of DINOv3 and Qwen/Siglip/CLIP on cached tensors.",
         tags=["baseline", "rrc", "iiith", "offline-cache"],
         config=config                            # Automatically tracks all your hyperparameters
     )
