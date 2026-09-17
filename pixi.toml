@@ -11,7 +11,7 @@ python = "3.10.*"
 pytorch = ">=2.4.0"    
 torchvision = ">=0.19.0"
 pytorch-cuda = "12.1.*"
-transformers = "4.49.0.*"
+transformers = ">=4.57"
 accelerate = ">=0.30.0"
 pip = "*"
 tensorboard = ">=2.20.0,<3"
@@ -22,6 +22,7 @@ wandb = ">=0.28.0,<0.29"
 scikit-learn = ">=1.7.2,<2"
 segment-anything = ">=1.0,<2"
 seaborn = ">=0.13.2,<0.14"
+nvitop = ">=1.7.1,<2"
 
 [pypi-dependencies]
 openai = "*"
@@ -29,3 +30,20 @@ pillow = "*"
 bitsandbytes = ">=0.42.0"
 nvitop = ">=1.7.1, <2"
 opencv-python = ">=4.11.0.86, <5"
+
+[activation.env]
+# The pixi env was built while this repo lived at /scratch2/SegObjectMaterial
+# (no soumo_roy/). OpenSSL baked that prefix in, so after the move it looks for
+# its CA bundle at a path that no longer exists and EVERY https download fails
+# with "CERTIFICATE_VERIFY_FAILED: unable to get local issuer certificate".
+# The bundle itself is fine -- it just has to be pointed at explicitly.
+SSL_CERT_FILE = "$PIXI_PROJECT_ROOT/.pixi/envs/default/ssl/cert.pem"
+REQUESTS_CA_BUNDLE = "$PIXI_PROJECT_ROOT/.pixi/envs/default/ssl/cert.pem"
+
+# Keep model caches on /scratch2. Both already hold every weight this repo
+# needs, so these also mean nothing re-downloads: TORCH_HOME has
+# dinov2_vitb14_pretrain.pth and HF_HOME (37G) has Qwen2.5-VL, Qwen3-VL,
+# DINOv3, SigLIP2 and CLIP. Unset, torch/HF default to ~/.cache on /, which
+# runs near-full on this shared box.
+TORCH_HOME = "/scratch2/soumo_roy/.cache/torch"
+HF_HOME = "/scratch2/soumo_roy/.cache/huggingface"
