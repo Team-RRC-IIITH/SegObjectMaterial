@@ -1,177 +1,372 @@
 # SegObjectMaterial
-Material Segmentation using foundational models for robotic grasping
+Material segmentation using foundation models, for robotic grasping.
+The end goal is a **material-segmented point cloud of cluttered tabletop scenes**.
 
 ## Architecture
 ![image](./assests/arch_v2.png)
 
+A frozen **vision stream** and a frozen **language stream** each embed an object,
+and a small trainable **fusion head** classifies the material:
 
-> [!WARNING]  
-> Please ensure you set the paths so that big checkpoints are downloaded in scratch.
 ```
-export TORCH_HOME=/scratch2/soumo_roy/.cache/torch
-export PIXI_CACHE_DIR=/scratch2/soumo_roy/.cache/pixi
-export HF_HOME=/scratch2/soumo_roy/.cache/huggingface
+image + object mask
+        │
+        ├── vision stream ── crop to object bbox → mask background → DINO ── f_vis
+        │
+        └── language stream ─ bbox-grounded prompt → VLM caption → text encoder ── f_txt
+                                             │
+                                    fusion head (trainable) → material class
 ```
 
-## Serialization Step
-- The `MaterialClassificationHead` cannot train directly on raw images; it requires the offline tensor features.
-- keep in mind to run this on the server and since we cache the language embeddings, it can take some time
-```
+Only the fusion head is trained. Both backbones are frozen, so their embeddings are
+**pre-computed once to disk** ("serialization") and training just reads tensors.
+
+> [!WARNING]
+> Set these before anything downloads a checkpoint — `/` on this server is full,
+> and a stray download to `~/.cache` breaks every user on the box.
+> ```
+> export TORCH_HOME=/scratch2/soumo_roy/.cache/torch
+> export PIXI_CACHE_DIR=/scratch2/soumo_roy/.cache/pixi
+> export HF_HOME=/scratch2/soumo_roy/.cache/huggingface
+> export TMPDIR=/scratch2/soumo_roy/tmp
+> ```
+
+---
+
+## Which pipeline / which config
+
+There are **two** model generations, and they are not interchangeable — their feature
+dimensions differ, so mixing them raises a dimension-mismatch error in the fusion head.
+
+| | **base pipeline** (works today) | **latest-models pipeline** |
+|---|---|---|
+| vision | DINOv2 ViT-B/14 → **768** | DINOv3 ViT-L/16 → **1024** |
+| language | Qwen2.5-VL → CLIP text → **768** | Qwen3-VL → SigLIP2 → **768** |
+| streams | `src/vision_stream.py`, `src/language_stream.py` | `src/*_latest_models.py` |
+| serialize | `run_serialization.py` (DMS), `run_serialization_FMD.py` (FMD) | `run_serialization_latest_models.py` |
+| train | `train.py` (raw/original) or `train_latest_models.py` | `train_latest_models.py` |
+| config | `config/config_dinov2_clip.toml` (DMS), `config/fmd_config.toml` (FMD) | `config/config.toml` |
+
+> [!NOTE]
+> `transformers` was upgraded **4.49.0 → 5.16.1** (`pixi.toml` now says `>=4.57`)
+> because Qwen3-VL, DINOv3 and SigLIP2 do not exist in 4.49. `torch` was unaffected
+> (still 2.5.1 / cu12.1) and the base pipeline still works. Pre-upgrade backups are
+> in `scratchpad/pixi.{toml,lock}.bak-preTransformers-*` — to roll back, copy them
+> back and run `pixi install`.
+>
+> Always `export PIXI_CACHE_DIR=/scratch2/soumo_roy/.cache/pixi` before any pixi
+> command: `/` is 100% full with ~5 GB free, and pixi's default cache lives there.
+> Never use bare `pip` in this env.
+
+---
+
+## 1. Serialization (pre-compute features)
+
+Required before training — the fusion head cannot train on raw images.
+Caches the language embeddings too, so it takes a while. Run it in `tmux`.
+
+```bash
 tmux new -s Segmaterial
-pixi run python run_serialization.py --config configs/config.toml
 
-# when it is already running check by changing session tag
-tmux attach -t Segmaterial
+# Apple DMS, base pipeline
+pixi run python run_serialization.py --config config/config_dinov2_clip.toml
 
-# Detach from inside a session: Ctrl + b then d
-# To scroll to see any errors: Ctrl + b, then [
+# FMD, base pipeline
+pixi run python run_serialization_FMD.py --config config/fmd_config.toml
+
+# Latest-models pipeline (needs transformers >= 4.57)
+pixi run python run_serialization_latest_models.py --config config/config.toml
+
+# detach: Ctrl+b then d      reattach: tmux attach -t Segmaterial      scroll: Ctrl+b then [
 ```
 
-## Train
+Writes one `<sample_id>_{vision,language,label}.pt` triplet per object instance into
+`tensor_cache_dir`. It **skips triplets that already exist**, so a killed job resumes
+where it stopped — just rerun the same command. Writes go through a temp file +
+atomic rename, so an interrupted run cannot leave a half-written tensor that would
+later be skipped as "done" and then fail training as a corrupt feature.
+
+**Sample ids** are `<source-image>__class<label>__inst<component>`. Everything before
+the first `__` names the source image, which is what the train/val split groups on.
+
+### How big will the cache be? (measured on 400 real DMS masks)
+
+DMS is a *dense* annotation, so one material class in one image shatters into many
+fragments — **7.5 components per (image, class) on average, up to 202**, and **69% of
+them are under 0.1% of the frame**. Keeping all of them is the difference between a
+manageable job and a week-long one, so the floor is configurable in `[data]`:
+
+| `min_instance_area` | DMS samples | disk | vs. old per-(image,class) scheme |
+|---|---|---|---|
+| 30 (keep nearly all) | 2,451,000 | 47 GB | 7.5× |
+| 500 | 1,172,000 | 22 GB | 3.6× |
+| **1000 (default)** | **874,000** | **17 GB** | **2.7×** |
+| 2000 | 626,000 | 12 GB | 1.9× |
+| 5000 | 390,000 | 7 GB | 1.2× |
+| *(old scheme, for reference)* | *325,000* | *6 GB* | *1.0×* |
+
+Adding `max_instances_per_class = 3` caps the long tail: with `min_instance_area = 1000`
+that gives ~552,000 samples / 10.5 GB.
+
+Disk is **~20 KiB per sample** (three files, each rounded up to a 4 KiB block — the
+tensors themselves are only ~10 KB). Note the file *count*: 874k samples is 2.6M files.
+
+**Time, not disk, is the real cost** — every sample is one VLM generation. Watch the
+`it/s` on the tqdm bar for the first few hundred samples and multiply; at ~20 samples/s
+the default setting is a few hours, at ~5 samples/s it is closer to two days. Lower
+`min_instance_area` multiplies that directly. FMD is unaffected (one object per image,
+~1000 samples, ~20 MB).
+
+### Multi-GPU serialization
+
+```bash
+tmux new -s Segmaterial_caching
+CUDA_VISIBLE_DEVICES=0,1,2 torchrun --nproc_per_node=3 \
+    run_serialization_multi_gpu.py --config config/config_dinov2_clip.toml
 ```
+Check free GPUs with `nvitop` first. `--nproc_per_node` must match the GPU count;
+`CUDA_VISIBLE_DEVICES=0,1,2` remaps physical GPUs to local ranks 0/1/2.
+
+To move a dataset to another server: `rsync -avz /path/to/dataset user@host:/path/`
+
+---
+
+## 2. Train
+
+```bash
 tmux new -s Segmaterial_train
-pixi run python3 train.py --config configs/configs.toml
+
+# recommended: gated fusion + symmetric cross entropy (Apple DMS protocol)
+pixi run python train_latest_models.py --config config/config_dinov2_clip.toml
+
+# original concat+MLP head and/or plain CE, for ablations
+pixi run python train_latest_models.py --config config/config_dinov2_clip.toml \
+    --fusion mlp --loss ce
 ```
 
-## Inference
-- please remeber to take the material classes from the config for seperate datasets
-```
-pixi run python3 infer.py --config config.toml --image test_samples/sample_001.jpg --mask test_samples/sample_001.png --classes material_classes.json
-```
-- This code above will give the result like
+| flag | options | default |
+|---|---|---|
+| `--fusion` | `gated` (cross-modal gating), `mlp` (original concat+MLP) | `gated` |
+| `--loss` | `sce` (symmetric CE + class weights), `weighted_ce`, `ce` | `sce` |
+| `--seed` | split / reproducibility seed | `42` |
+| `--resume` | continue an interrupted run | off |
 
-![image](./demo/bottle.png)
-```
-=== Inference Result ===
-Predicted Material Class: plastic (Index: 6)
-Confidence Score: 95.74%
-```
-- to visualize for the entire scene use `utils/scene_inference.py`
-- keep in mind to check the vram
-1. Qwen2.5-VL-7B (~7–14 GB VRAM depending on precision)
-2. SAM (vit_h) (~2.5 GB static + huge 1024x1024 activation maps)
-3. GroundingDINO (~1.5 GB)
-4. DINOv2 (ViT-B/14) (~1 GB)
-5. CLIP Text Encoder (~1.5 GB)
-```
-# remember to change the paths in the bash file
-bash scene_inference.sh
-```
-![scene](./assests/output_image_v2.png)
+Three files are written next to `inference.checkpoint_path`:
 
-- for the material aware pointcloud with GT masks please use the below script in `utils`
-- the colour and material mapping will be in a file like `000000_frame_000001_GT_legend.json`
-```
-bash single_frame_gt_pcd.sh
-```
-![image](./assests/material_aware_pcd.png)
+* `best_model_*.pth` — best-val-loss weights (what inference/eval load)
+* `*.resume.pth` — rolling state written **every** epoch: weights, **optimizer state**,
+  epoch, step, best-so-far. `--resume` picks it up. Restoring the optimizer matters —
+  reloading weights alone resets AdamW's moments and visibly disturbs the loss curve.
+* `*.split.json` — which source images were held out, so `evaluate.py` scores exactly
+  the held-out set rather than re-deriving a split that might not match
 
-
-## Preprocessing GroundedSAM
-- also do remeber to replace the paths of the weights accordingly
-```
-pixi run python3 preprocess_masks.py --image_dir /path/to/dms_apple/images --output_dir ./masks --prompt "objects"
+```bash
+# killed at epoch 12 of 50? just add --resume
+pixi run python train_latest_models.py --config config/config_dinov2_clip.toml --resume
 ```
 
-## Model parameters
-- in the `config.toml` change the parameters as you need
-```
-batch_size = 8
+Startup also prints the trainable parameter count and its memory cost. Expect a small
+number (~0.2–2 M params, a few MiB): the trainable part is an MLP over cached
+embeddings. **Training is not the VRAM-hungry stage — serialization is**, because that
+is where the 7B VLM runs.
+
+`train.py` is kept as the **original untouched script** (plain CE, `random_split`,
+concat+MLP) for reference. New work should use `train_latest_models.py`.
+
+Model hyperparameters live in the config's `[training]` block:
+```toml
+batch_size = 32
 learning_rate = 5e-5
 epochs = 50
-train_ratio = 0.8  # 80% for training
-val_ratio = 0.2    # 20% for validation
-```
-- Loss function was `Cross entropy loss` with `Adam` optimizer
-
-## Classes
-- This comes from the [DMS(Dense Material Segmentation Dataset)](https://github.com/apple/ml-dms-dataset) and  [FMD(Flicker Material Dataset)](https://people.csail.mit.edu/lavanya/fmd.html)
-- Please download and setup the dataset after following the dataset setup instructions on the repo 
-- Material labels and their number mapping are in the `config` directory 
-
-## Download the weights from
-- [SAM checkpoint](https://huggingface.co/HCMUE-Research/SAM-vit-h/blob/main/sam_vit_h_4b8939.pth) and [GroundingDINO](https://huggingface.co/ShilongLiu/GroundingDINO/blob/main/groundingdino_swint_ogc.pth)
-
-## WandB login
-```
-pixi run wandb login
-```
-- change the wandb init
-```
-# Initialize the W&B run
-    wandb.init(
-        project="material-classification",       # Groups all your experiments together
-        name="offline-baseline-vitb-clip",       # Name of this specific run
-        notes="Testing baseline fusion of DINOv2 and Qwen/CLIP on cached tensors.",
-        tags=["baseline", "rrc", "iiith", "offline-cache"],
-        config=config                            # Automatically tracks all your hyperparameters
-    )
-```
-- the result will look like
-```
-wandb: Run summary:
-wandb:          epoch 49
-wandb: train/accuracy 0.82297
-wandb:     train/loss 0.56523
-wandb:   val/accuracy 0.77531
-wandb:       val/loss 0.77264
-```
-![curves](./assests/loss_curves.png)
-
-## multi GPU instructions
-- to transfer dataset to headless servers or SLURM servers use especially for large datasets
-```
-rsync -avz /path/to/dataset user@destination_server_ip:/path/to/destination/
-```
-- use `run_serilization_multi_GPU.py` and making sure to adjust the --nproc_per_node to match the exact number of GPUs
-- before running the code below remember to check the GPU which are free using `nvitop`
-- By setting `CUDA_VISIBLE_DEVICES=0,1,2` you are tricking your Python environment.
-1. The physical GPU 0 becomes cuda:0 (Local Rank 0)
-2. The physical GPU 1 becomes cuda:1 (Local Rank 1)
-3. The physical GPU 2 becomes cuda:2 (Local Rank 2)
-```
-tmux new -s Segmaterial_caching
-CUDA_VISIBLE_DEVICES=0,1,2 torchrun --nproc_per_node=3 run_serialization_multi_gpu.py --config config/config.toml
+train_ratio = 0.8
+val_ratio = 0.2
 ```
 
-## evaluation
-- run `evaluate.py` on the both the dataset, you should get results like this
-- keep in mind to put the right configs and the paths
-```
-#run this
-pixi run python3 evaluate.py --config config/fmd_config.toml --cache_dir SegObjectMaterial/fmd_cache_dir --dataset_name FMD
+---
 
+## 3. Evaluate
+
+```bash
+pixi run python evaluate.py \
+    --config config/fmd_config.toml \
+    --cache_dir /scratch2/soumo_roy/SegObjectMaterial/fmd_cache_dir_grounded \
+    --dataset_name FMD \
+    --classes config/FMD_material_classes.json \
+    --fusion gated
+```
+
+`--fusion` **must match the head the checkpoint was trained with**, or loading fails.
+
+Outputs to `--output_dir` (default `results/`):
+* per-class accuracy / IoU table, with classes absent from the split marked `(absent)`
+  rather than reported as a real 0.00
+* `<dataset>_confusion_matrix.png` — row-normalised heatmap showing which materials
+  get confused for which
+* `<dataset>_metrics.json`
+
+```
 ==================================================
 Evaluation Results on FMD
 ==================================================
 Overall mIoU: 0.9704
 Overall mAcc: 0.9842
 Formatted Output (mIoU|mAcc): 0.97|0.98
---------------------------------------------------
-Class-wise Accuracy:
-    fabric: 0.91
-   foliage: 1.00
-     glass: 1.00
-   leather: 1.00
-     metal: 1.00
-     paper: 0.93
-   plastic: 1.00
-     stone: 1.00
-     water: 1.00
-      wood: 1.00
-==================================================
-
 ```
 
-## Dataset analysis
-- the code for checking the data distribution is in `utils`
+`--split_mode` selects how the eval set is chosen: `auto` (default — prefer the
+checkpoint's split manifest), `stratified_group`, or `random` (reproduces the raw
+`train.py` split, for checkpoints trained by it).
+
+---
+
+## 4. Inference
+
+Single image + mask:
+```bash
+pixi run python inference.py --config config/fmd_config.toml \
+    --image test_samples/sample_001.jpg \
+    --mask test_samples/sample_001.png \
+    --classes config/FMD_material_classes.json
 ```
-python analyse_dataset.py \
-    --labels path/to/your/dataset/labels.json \
-    --classes path/to/your/material_classes.json \
-    --output plots/
+![image](./demo/bottle.png)
+```
+=== Inference Result ===
+Predicted Material Class: plastic (Index: 6)
+Confidence Score: 95.74%
+```
+
+Whole scene (GroundingDINO + SAM detect, then classify each object):
+```bash
+bash utils/scene_inference.sh     # edit the paths inside first
+```
+![scene](./assests/output_image_v2.png)
+
+VRAM budget when running the full live stack: Qwen2.5-VL-7B ~7–14 GB, SAM ViT-H
+~2.5 GB static (plus large 1024×1024 activations), GroundingDINO ~1.5 GB,
+DINOv2 ~1 GB, CLIP text ~1.5 GB. **The GPU is shared — check `nvitop` first.**
+
+---
+
+## 5. Material point clouds  ← main deliverable
+
+### Multi-view (recommended)
+
+```bash
+bash utils/multi_view_gt_pcd.sh      # edit paths inside, or call the .py directly
+```
+
+GraspClutter6D names GT masks `<frame>_<inst>.png`, where `inst` is the **same physical
+object in every frame**. This script groups all views of an object, mean-pools their
+embeddings, and makes **one material decision per object** — then paints that object's
+points in *every* frame with that single label.
+
+Why it matters: the older per-frame scripts classify each `(frame, object)` mask
+independently, so one object seen from 13 views can come out **multi-coloured**.
+
+| flag | meaning | default |
+|---|---|---|
+| `--max_views_per_instance` | views fused per object, largest visible area first (`0` = all) | `5` |
+| `--view_weighting` | `area` (bigger views count more) or `uniform` | `area` |
+| `--min_mask_area` | ignore views with fewer visible pixels than this | `200` |
+| `--confidence_threshold` | below this, an object is painted **grey `unknown`** instead of guessing | `0.35` |
+| `--voxel_size` | optional downsample in metres (`0` disables) | `0` |
+| `--fusion` | must match the checkpoint's head | `mlp` |
+
+Writes `<scene>_multiview_material_pcd.ply` plus a legend JSON that also contains a
+**per-instance report** (fused material, confidence, views available/fused) — useful
+for spotting which objects the model is unsure about.
+
+> [!NOTE]
+> Extrinsics: despite the `cam_R_w2c` / `cam_t_w2c` naming, GraspClutter6D's values are
+> camera-**to**-world and are used directly. Inverting them scatters the same object to
+> different world positions per frame and destroys the fusion. `--invert_extrinsics`
+> exists for datasets that genuinely store world-to-camera.
+
+Scope: **GT masks only.** Detector masks (`gsam_mask/`) are numbered per frame and carry
+no cross-frame identity, so they would need a tracking/association step first.
+
+### Single frame
+
+```bash
+bash utils/single_frame_gt_pcd.sh    # GT masks
+bash utils/single_frame_pcd.sh       # GroundingDINO + SAM detected masks
+bash utils/scene_material_pointcloud.sh
+```
+![image](./assests/material_aware_pcd.png)
+
+Colour↔material mapping is written to a legend file such as
+`000000_frame_000001_GT_legend.json`.
+
+---
+
+## Preprocessing masks with Grounded-SAM
+
+For image directories with no ground-truth masks:
+```bash
+pixi run python utils/preprocess_masks.py \
+    --image_dir /path/to/dms_apple/images --output_dir ./masks --prompt "objects"
+```
+Weights: [SAM](https://huggingface.co/HCMUE-Research/SAM-vit-h/blob/main/sam_vit_h_4b8939.pth)
+and [GroundingDINO](https://huggingface.co/ShilongLiu/GroundingDINO/blob/main/groundingdino_swint_ogc.pth)
+— put them in `weights/` and update the paths in the `.sh` wrappers.
+
+---
+
+## Datasets and classes
+
+* [DMS (Dense Material Segmentation)](https://github.com/apple/ml-dms-dataset) — 57 classes
+* [FMD (Flickr Material Database)](https://people.csail.mit.edu/lavanya/fmd.html) — 10 classes
+
+Follow each repo's setup instructions. Label↔index mappings are in `config/`
+(`material_classes.json`, `FMD_material_classes.json`).
+
+DMS masks are dense and multi-class, so each material class in an image is split into
+its **connected components** — two separate plastic objects in one image become two
+samples, not one mask spanning both.
+
+Class distribution check:
+```bash
+pixi run python utils/analyse_dataset.py \
+    --labels path/to/labels.json --classes path/to/material_classes.json --output plots/
 ```
 ![plots](./utils/plots/dms_distribution.png)
+
+---
+
+## WandB
+
+```bash
+pixi run wandb login
+```
+Project/run name come from the config's `[logging]` block. Metrics logged per epoch:
+`train/loss`, `train/accuracy`, `val/loss`, `val/accuracy`.
+![curves](./assests/loss_curves.png)
+
+---
+
+## Cache maintenance
+
+```bash
+pixi run python utils/check_cache.py      # count non-finite cached tensors
+pixi run python utils/purge_corrupted.py  # delete their full triplets
+```
+Both hardcode a cache path near the top — **edit it to your `tensor_cache_dir`**.
+Serialization now skips empty masks (the usual source of NaN features) before they
+are ever written, so these should mostly be historical.
+
+> [!WARNING]
+> The old DMS cache (`tensor_cache_dir/`, 6.3 GB, 980k files) **has been deleted** —
+> its features predate object grounding and its sample ids predate connected-component
+> splitting. `fmd_cache_dir/` (20 MB) is stale for the same reason and can be removed
+> whenever convenient. Configs point at fresh directories
+> (`tensor_cache_dir_grounded/`, `fmd_cache_dir_grounded/`,
+> `tensor_cache_dir_latest_models/`), so re-running serialization starts clean.
+>
+> Any pre-existing `labels.json` is also stale (it lacks `component_id`); the loader
+> refuses it with instructions rather than silently mismatching. Configs now point at
+> `labels_instances.json`, which is rebuilt automatically.
+
+---
 
 ## Citation
 ```
