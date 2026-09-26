@@ -11,7 +11,9 @@ import matplotlib.cm as cm
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 from src.vision_stream import VisionStreamExtractor
 from src.language_stream_quantized import LanguageStreamExtractor
-from src.fusion_classifier import MaterialClassificationHead
+from src.fusion_classifier import load_fusion_head
+from utils.scene_paths import resolve_scene_path
+from src.grounding import grounded_material_prompt
 
 from groundingdino.util.inference import load_model as load_gdino_model, predict as gdino_predict, load_image
 from segment_anything import sam_model_registry, SamPredictor
@@ -75,11 +77,8 @@ def write_ply(path, points, colors):
         
 class QwenSceneLanguageStream(LanguageStreamExtractor):
     def extract_features_with_box(self, image: Image.Image, bbox: list) -> torch.Tensor:
-        xmin, ymin, xmax, ymax = [int(v) for v in bbox]
-        prompt = (f"Analyze the image. There is a specific object located within the bounding box "
-                  f"coordinates: [xmin: {xmin}, ymin: {ymin}, xmax: {xmax}, ymax: {ymax}]. "
-                  f"Describe the material composition of this specific object.")
-        return super().extract_features(image, prompt=prompt)
+        # Shared with the cached training captions -- see src/grounding.py
+        return super().extract_features(image, prompt=grounded_material_prompt(bbox))
 
 def get_material_color(class_idx: int) -> tuple:
     cmap = cm.get_cmap('tab20')
@@ -112,14 +111,14 @@ def main():
     
     scene_dir = os.path.join(args.data_root, args.scene)
     rgb_dir = os.path.join(scene_dir, "rgb")
-    depth_dir = os.path.join(scene_dir, args.depth_folder)
+    depth_dir = resolve_scene_path(scene_dir, args.depth_folder, "--depth_folder")
 
     rgb_path = find_image_path(rgb_dir, args.frame_id)
     depth_path = find_image_path(depth_dir, args.frame_id)
     if not rgb_path or not depth_path:
         raise FileNotFoundError(f"Could not find RGB or Depth for frame {args.frame_id} in {scene_dir}")
 
-    with open(os.path.join(scene_dir, args.camera_json)) as f:
+    with open(resolve_scene_path(scene_dir, args.camera_json, "--camera_json")) as f:
         cam_data = json.load(f)
     with open(args.config, "rb") as f:
         pipeline_config = tomllib.load(f)
@@ -163,13 +162,14 @@ def main():
     print("Loading Dual-Stream Extractors...")
     vision_stream = VisionStreamExtractor()
     language_stream = QwenSceneLanguageStream()
-    fusion_head = MaterialClassificationHead(
+    fusion_head, head_kind = load_fusion_head(
+        args.ckpt,
         vision_dim=pipeline_config["model"]["vision_dim"],
         language_dim=pipeline_config["model"]["language_dim"],
-        num_classes=pipeline_config["model"]["num_classes"]
-    ).to(device)
-    fusion_head.load_state_dict(torch.load(args.ckpt, map_location=device))
-    fusion_head.eval()
+        num_classes=pipeline_config["model"]["num_classes"],
+        device=device,
+    )
+    print(f"Fusion head: {head_kind} (detected from checkpoint)")
     
     image_pil = Image.fromarray(image_source)
     semantic_ids = np.full((h, w), -1, dtype=np.int32)

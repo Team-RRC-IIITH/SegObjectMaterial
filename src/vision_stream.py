@@ -3,14 +3,18 @@ import torch.nn as nn
 import torch.nn.functional as F
 from PIL import Image
 from src.interfaces import FeatureExtractor
+from src.grounding import DEFAULT_BBOX_PAD_FRAC, crop_image_and_mask
 from torchvision import transforms
 import numpy as np
 import os
 
 class VisionStreamExtractor(FeatureExtractor):
-    def __init__(self) -> None:
+    def __init__(self, bbox_pad_frac: float = DEFAULT_BBOX_PAD_FRAC) -> None:
         super().__init__()
-        
+
+        # Context padding used when extract_features() is given bounding boxes
+        self.bbox_pad_frac = bbox_pad_frac
+
         # Fetch the assigned GPU rank (defaults to 0 for standard single-GPU inference)
         local_rank = int(os.environ.get("LOCAL_RANK", 0))
         
@@ -32,21 +36,51 @@ class VisionStreamExtractor(FeatureExtractor):
             transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]),
         ])
             
-    def extract_features(self, images, mask: torch.Tensor = None) -> torch.Tensor:
+    def extract_features(self, images, mask: torch.Tensor = None, bbox=None) -> torch.Tensor:
         """
         Extracts dense visual embeddings for a batch of PIL images and corresponding masks.
-        
+
         Args:
             images: A single PIL Image or a list of PIL Images [B].
             mask: A FloatTensor mask [B, H, W] or [B, 1, H, W].
+            bbox: Optional (x0, y0, x1, y1) box, or a list of B boxes. When given,
+                each image (and its PIL/ndarray mask) is cropped to that box plus
+                self.bbox_pad_frac context BEFORE the resize, so a small object in
+                a cluttered frame fills the input instead of being downsampled away.
+                Omitting bbox preserves the original full-frame behaviour exactly.
         Returns:
             torch.Tensor: Visual embeddings tensor [B, vision_dim].
         """
-        
+
         # Normalize input to always be a list of PIL Images
         if not isinstance(images, list):
             images = [images]
-            
+
+        if mask is not None and not isinstance(mask, list):
+            mask = [mask]
+
+        # Crop to the object before resizing, when boxes are supplied
+        if bbox is not None:
+            boxes = bbox if isinstance(bbox[0], (list, tuple, np.ndarray)) else [bbox]
+            if len(boxes) != len(images):
+                raise ValueError(
+                    f"Received {len(boxes)} bounding boxes for {len(images)} images."
+                )
+
+            cropped_images = []
+            cropped_masks = [] if mask is not None else None
+
+            for i, img in enumerate(images):
+                m = mask[i] if mask is not None else None
+                crop_img, crop_mask = crop_image_and_mask(img, m, boxes[i], self.bbox_pad_frac)
+                cropped_images.append(crop_img)
+                if mask is not None:
+                    cropped_masks.append(crop_mask)
+
+            images = cropped_images
+            if mask is not None:
+                mask = cropped_masks
+
         # Apply torchvision transforms to each image and stack into batch: [B, 3, H, W]
         tensor_imgs = torch.stack([self.transform(img) for img in images]).to(self.device)
         

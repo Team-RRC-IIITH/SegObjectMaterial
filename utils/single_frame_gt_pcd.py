@@ -10,9 +10,9 @@ import matplotlib.cm as cm
 
 
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
-from src.vision_stream import VisionStreamExtractor
-from src.language_stream_quantized import LanguageStreamExtractor
-from src.fusion_classifier import MaterialClassificationHead
+from src.fusion_classifier import load_fusion_head
+from utils.scene_paths import resolve_scene_path
+from src.streams import build_streams, language_features_for_box
 
 def find_image_path(image_dir, frame_id_str):
     for ext in (".png", ".jpg", ".jpeg"):
@@ -71,14 +71,6 @@ def write_ply(path, points, colors):
         f.write(vertex.tobytes())
 
 
-class QwenSceneLanguageStream(LanguageStreamExtractor):
-    def extract_features_with_box(self, image: Image.Image, bbox: list) -> torch.Tensor:
-        xmin, ymin, xmax, ymax = [int(v) for v in bbox]
-        prompt = (f"Analyze the image. There is a specific object located within the bounding box "
-                  f"coordinates: [xmin: {xmin}, ymin: {ymin}, xmax: {xmax}, ymax: {ymax}]. "
-                  f"Describe the material composition of this specific object.")
-        return super().extract_features(image, prompt=prompt)
-
 def get_material_color(class_idx: int) -> tuple:
     cmap = cm.get_cmap('tab20')
     rgba = cmap(class_idx % 20)
@@ -108,8 +100,8 @@ def main():
     
     scene_dir = os.path.join(args.data_root, args.scene)
     rgb_dir = os.path.join(scene_dir, "rgb")
-    depth_dir = os.path.join(scene_dir, args.depth_folder)
-    gt_mask_dir = os.path.join(scene_dir, args.gt_mask_folder)
+    depth_dir = resolve_scene_path(scene_dir, args.depth_folder, "--depth_folder")
+    gt_mask_dir = resolve_scene_path(scene_dir, args.gt_mask_folder, "--gt_mask_folder")
 
     # Validate Files
     rgb_path = find_image_path(rgb_dir, args.frame_id)
@@ -124,7 +116,7 @@ def main():
         print(f"No Ground Truth masks found for frame {args.frame_id} in {gt_mask_dir}")
         return
 
-    with open(os.path.join(scene_dir, args.camera_json)) as f:
+    with open(resolve_scene_path(scene_dir, args.camera_json, "--camera_json")) as f:
         cam_data = json.load(f)
     with open(args.config, "rb") as f:
         pipeline_config = tomllib.load(f)
@@ -136,15 +128,20 @@ def main():
 
     # Load Dual-Stream Extractors (Lightweight VRAM profile)
     print("Loading Dual-Stream Extractors...")
-    vision_stream = VisionStreamExtractor()
-    language_stream = QwenSceneLanguageStream()
-    fusion_head = MaterialClassificationHead(
+    # Stream pair follows the config's vision_dim, so a 1024-d (DINOv3)
+    # checkpoint gets DINOv3 inputs rather than silently getting 768-d ones.
+    vision_stream, language_stream, stream_kind = build_streams(
+        pipeline_config["model"]["vision_dim"]
+    )
+    print(f"Streams: {stream_kind}")
+    fusion_head, head_kind = load_fusion_head(
+        args.ckpt,
         vision_dim=pipeline_config["model"]["vision_dim"],
         language_dim=pipeline_config["model"]["language_dim"],
-        num_classes=pipeline_config["model"]["num_classes"]
-    ).to(device)
-    fusion_head.load_state_dict(torch.load(args.ckpt, map_location=device))
-    fusion_head.eval()
+        num_classes=pipeline_config["model"]["num_classes"],
+        device=device,
+    )
+    print(f"Fusion head: {head_kind} (detected from checkpoint)")
 
     rgb_pil = Image.open(rgb_path).convert("RGB")
     w, h = rgb_pil.size
@@ -167,7 +164,7 @@ def main():
             
             # Extract features and classify
             vis_feat = vision_stream.extract_features(rgb_pil, mask=mask_pil).to(device)
-            lang_feat = language_stream.extract_features_with_box(rgb_pil, bbox=bbox).to(device)
+            lang_feat = language_features_for_box(language_stream, rgb_pil, bbox).to(device)
             
             logits = fusion_head(vis_feat, lang_feat)
             class_idx = torch.argmax(logits, dim=-1).item()

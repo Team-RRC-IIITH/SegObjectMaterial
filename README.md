@@ -43,9 +43,9 @@ dimensions differ, so mixing them raises a dimension-mismatch error in the fusio
 | vision | DINOv2 ViT-B/14 → **768** | DINOv3 ViT-L/16 → **1024** |
 | language | Qwen2.5-VL → CLIP text → **768** | Qwen3-VL → SigLIP2 → **768** |
 | streams | `src/vision_stream.py`, `src/language_stream.py` | `src/*_latest_models.py` |
-| serialize | `run_serialization.py` (DMS), `run_serialization_FMD.py` (FMD) | `run_serialization_latest_models.py` |
+| serialize | `run_serialization.py` (DMS), `run_serialization_FMD.py` (FMD) | `run_serialization_latest_models.py` (DMS), `run_serialization_FMD_latest_models.py` (FMD) |
 | train | `train.py` (raw/original) or `train_latest_models.py` | `train_latest_models.py` |
-| config | `config/config_dinov2_clip.toml` (DMS), `config/fmd_config.toml` (FMD) | `config/config.toml` |
+| config | `config/config_dinov2_clip.toml` (DMS), `config/fmd_config.toml` (FMD) | `config/config.toml` (DMS), `config/fmd_config_latest_models.toml` (FMD) |
 
 > [!NOTE]
 > `transformers` was upgraded **4.49.0 → 5.16.1** (`pixi.toml` now says `>=4.57`)
@@ -65,6 +65,20 @@ dimensions differ, so mixing them raises a dimension-mismatch error in the fusio
 Required before training — the fusion head cannot train on raw images.
 Caches the language embeddings too, so it takes a while. Run it in `tmux`.
 
+All four scripts are thin wrappers over `utils/serialization_job.py`; each one
+just declares its dataset class, its stream pair, and the dims those streams
+emit. **The declared dims are checked against the config before any model
+loads**, so pointing a script at the wrong config fails in a second rather than
+after hours of caching at the wrong width:
+
+```
+Config declares vision_dim=768, but src.vision_stream_latest_models emits 1024.
+The cache would be written at 1024-d and training would then fail its dimension check.
+```
+
+Each (dataset x pipeline) pair writes to its **own** cache directory — a 768-d
+and a 1024-d cache are not interchangeable.
+
 ```bash
 tmux new -s Segmaterial
 
@@ -74,8 +88,11 @@ pixi run python run_serialization.py --config config/config_dinov2_clip.toml
 # FMD, base pipeline
 pixi run python run_serialization_FMD.py --config config/fmd_config.toml
 
-# Latest-models pipeline (needs transformers >= 4.57)
+# Apple DMS, latest-models pipeline
 pixi run python run_serialization_latest_models.py --config config/config.toml
+
+# FMD, latest-models pipeline
+pixi run python run_serialization_FMD_latest_models.py --config config/fmd_config_latest_models.toml
 
 # detach: Ctrl+b then d      reattach: tmux attach -t Segmaterial      scroll: Ctrl+b then [
 ```

@@ -51,12 +51,16 @@ class FMDDataset(Dataset):
                 mask_path = os.path.join(cls_mask_dir, img_name)
                 
                 if os.path.exists(mask_path):
+                     # Source-image key first, then qualifiers after "__", matching
+                     # MaterialDataset so utils.dataset.sample_id_to_group() can
+                     # recover the group for either dataset's cache.
+                     img_basename = os.path.splitext(img_name)[0]
                      samples.append({
                         "image_path": img_path,
                         "mask_path": mask_path,
                         "label_name": cls_name,
                         "label_idx": self.class_to_idx[cls_name],
-                        "sample_id": f"fmd_{cls_name}_{os.path.splitext(img_name)[0]}"
+                        "sample_id": f"{img_basename}__fmd_{cls_name}"
                      })
         return samples
     

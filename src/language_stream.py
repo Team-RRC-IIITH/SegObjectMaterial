@@ -46,22 +46,40 @@ class LanguageStreamExtractor(FeatureExtractor):
         for param in self.clip_text_encoder.parameters():
             param.requires_grad = False
             
-    def extract_features(self, images: list, prompt: str = "Describe the material of the foreground object.") -> torch.Tensor:
+    def extract_features(self, images: list, prompt = "Describe the material of the foreground object.") -> torch.Tensor:
         """
         Generates textual descriptions from the image using the local VLM,
         then encodes the text via the CLIP Text Encoder.
+
+        Args:
+            images: A single PIL Image or a list of PIL Images [B].
+            prompt: Either one string broadcast to every image, or a list of B
+                strings -- one per image. Per-image prompts are what allow each
+                sample to be grounded on its own object (see src/grounding.py:
+                grounded_material_prompt); a single shared prompt asking about
+                "the foreground object" is ambiguous in a cluttered frame.
         """
         if not isinstance(images, list):
             images = [images]
-        
+
+        # One prompt per image: broadcast a plain string, otherwise use as given
+        if isinstance(prompt, str):
+            prompts = [prompt] * len(images)
+        else:
+            prompts = list(prompt)
+            if len(prompts) != len(images):
+                raise ValueError(
+                    f"Received {len(prompts)} prompts for {len(images)} images."
+                )
+
         # Build batched prompts (Native resolution preserved)
         text_prompts = []
-        for _ in images:
+        for img_prompt in prompts:
             msg = [
-                {"role": "user", 
+                {"role": "user",
                  "content": [
-                     {"type": "image"}, 
-                     {"type": "text", "text": prompt}
+                     {"type": "image"},
+                     {"type": "text", "text": img_prompt}
                      ]
                  }
                 ]

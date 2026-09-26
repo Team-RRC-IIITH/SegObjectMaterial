@@ -1,44 +1,23 @@
-import tomli as tomllib
-from utils.dataset import serialize_dataset_feature
+"""
+Feature serialization for FMD on the BASE pipeline
+(DINOv2 ViT-B/14 -> 768-d vision, Qwen2.5-VL -> CLIP -> 768-d language).
+
+Pair with config/fmd_config.toml. The latest-models counterpart is
+run_serialization_FMD_latest_models.py.
+"""
+
 from utils.fmd_dataset import FMDDataset
+from utils.serialization_job import run_serialization_job
 from src.vision_stream import VisionStreamExtractor
 from src.language_stream import LanguageStreamExtractor
-import argparse
-
-def main():
-    parser = argparse.ArgumentParser(
-        description="Dual-Stream Feature Serialization Pre-computation Script"
-    )
-    parser.add_argument(
-        "--config", 
-        type=str, 
-        default="config.toml", 
-        help="Path to the TOML configuration file containing dataset and model parameters"
-    )
-    args = parser.parse_args()
-
-    print(f"Loading configuration from: {args.config}")
-    
-    with open(args.config, "rb") as f:
-        config = tomllib.load(f)
-        
-    # Instantiate dataset WITHOUT transforms so it outputs clean PIL images
-    raw_dataset = FMDDataset(config_path=args.config, transform=None)
-    
-    # Initialize foundation model feature extraction systems
-    vision_stream = VisionStreamExtractor()
-    language_stream = LanguageStreamExtractor()
-    
-    # Run the offline serialization utility loop
-    serialize_dataset_feature(
-        raw_dataset=raw_dataset,
-        vision_stream=vision_stream,
-        language_stream=language_stream,
-        output_dir=config["data"]["tensor_cache_dir"],
-        batch_size=config["training"].get(
-            "serialization_batch_size", config["training"]["batch_size"]
-        ),
-    )
 
 if __name__ == "__main__":
-    main()
+    run_serialization_job(
+        description="FMD feature serialization -- DINOv2 + Qwen2.5-VL/CLIP",
+        default_config="config/fmd_config.toml",
+        dataset_cls=FMDDataset,
+        vision_cls=VisionStreamExtractor,
+        language_cls=LanguageStreamExtractor,
+        expected_vision_dim=768,
+        expected_language_dim=768,
+    )

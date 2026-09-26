@@ -13,7 +13,8 @@ sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
 from src.vision_stream import VisionStreamExtractor
 from src.language_stream_quantized import LanguageStreamExtractor
-from src.fusion_classifier import MaterialClassificationHead
+from src.fusion_classifier import load_fusion_head
+from src.grounding import grounded_material_prompt
 
 # Official GroundingDINO Imports
 from groundingdino.util.inference import load_model as load_gdino_model, predict as gdino_predict, load_image
@@ -27,16 +28,8 @@ class QwenSceneLanguageStream(LanguageStreamExtractor):
     visual prompting for cluttered multi-object scenes.
     """
     def extract_features_with_box(self, image: Image.Image, bbox: list) -> torch.Tensor:
-        xmin, ymin, xmax, ymax = [int(v) for v in bbox]
-        
-        # Formulate a geometric prompt for Qwen2.5-VL
-        prompt = (
-            f"Analyze the image. There is a specific object located within the bounding box "
-            f"coordinates: [xmin: {xmin}, ymin: {ymin}, xmax: {xmax}, ymax: {ymax}]. "
-            f"Describe the material composition of this specific object."
-        )
-        
-        return super().extract_features(image, prompt=prompt)
+        # Shared with the cached training captions -- see src/grounding.py
+        return super().extract_features(image, prompt=grounded_material_prompt(bbox))
     
 class SceneMaterialPerception:
     def __init__(self, config_path: str, ckpt_path: str, classes_path: str, gdino_config: str, gdino_weights: str, sam_weights: str, sam_type: str = "vit_h"):
@@ -55,14 +48,14 @@ class SceneMaterialPerception:
         self.vision_stream = VisionStreamExtractor()
         self.language_stream = QwenSceneLanguageStream()
         
-        self.fusion_head = MaterialClassificationHead(
-            vision_dim = self.config["model"]["vision_dim"],
-            language_dim = self.config["model"]["language_dim"],
-            num_classes = self.num_classes
-        ).to(self.device)
-        
-        self.fusion_head.load_state_dict(torch.load(ckpt_path, map_location=self.device))
-        self.fusion_head.eval()
+        self.fusion_head, head_kind = load_fusion_head(
+            ckpt_path,
+            vision_dim=self.config["model"]["vision_dim"],
+            language_dim=self.config["model"]["language_dim"],
+            num_classes=self.num_classes,
+            device=self.device,
+        )
+        print(f"Fusion head: {head_kind} (detected from checkpoint)")
         
         print("Loading groundingDINO")
         self.gdino = load_gdino_model(gdino_config, gdino_weights)
