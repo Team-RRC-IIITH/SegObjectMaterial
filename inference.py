@@ -4,7 +4,7 @@ import tomli as tomllib
 from PIL import Image
 from src.vision_stream import VisionStreamExtractor
 from src.language_stream import LanguageStreamExtractor
-from src.fusion_classifier import MaterialClassificationHead
+from src.fusion_classifier import load_fusion_head, build_fusion_head
 import os
 import argparse
 import json
@@ -17,18 +17,23 @@ class MaterialInferencePipeline:
         self.vision_extractor = VisionStreamExtractor()
         self.language_extractor = LanguageStreamExtractor()
         
-        self.model = MaterialClassificationHead(
-                vision_dim=self.config["model"]["vision_dim"],
-                language_dim=self.config["model"]["language_dim"],
-                num_classes=self.config["model"]["num_classes"]
-            ).cuda()
-        
         checkpoint = self.config["inference"]["checkpoint_path"]
         if os.path.exists(checkpoint):
-            self.model.load_state_dict(torch.load(checkpoint))
-            self.model.eval()
-            print(f"Loaded trained weights from: {checkpoint}")
+            self.model, head_kind = load_fusion_head(
+                checkpoint,
+                vision_dim=self.config["model"]["vision_dim"],
+                language_dim=self.config["model"]["language_dim"],
+                num_classes=self.config["model"]["num_classes"],
+                device="cuda",
+            )
+            print(f"Loaded trained weights from: {checkpoint} ({head_kind} head)")
         else:
+            self.model = build_fusion_head(
+                "mlp",
+                vision_dim=self.config["model"]["vision_dim"],
+                language_dim=self.config["model"]["language_dim"],
+                num_classes=self.config["model"]["num_classes"],
+            ).cuda().eval()
             print("[Warning] No model checkpoint discovered. Running inference with randomized weights.")
         
     def predict_material(self, image_path: str, mask_path: str) -> int:
