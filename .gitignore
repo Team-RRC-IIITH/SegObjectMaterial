@@ -6,3 +6,8 @@ runs/
 wandb/
 checkpoints/
 fmd_cache_dir/
+fmd_cache_dir_grounded/
+results/
+__pycache__
+tensor_cache_dir_grounded/
+tensor_cache_dir_latest_models/
