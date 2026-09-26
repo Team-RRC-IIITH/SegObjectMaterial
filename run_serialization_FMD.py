@@ -34,7 +34,10 @@ def main():
         raw_dataset=raw_dataset,
         vision_stream=vision_stream,
         language_stream=language_stream,
-        output_dir=config["data"]["tensor_cache_dir"]
+        output_dir=config["data"]["tensor_cache_dir"],
+        batch_size=config["training"].get(
+            "serialization_batch_size", config["training"]["batch_size"]
+        ),
     )
 
 if __name__ == "__main__":
