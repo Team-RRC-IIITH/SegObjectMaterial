@@ -9,11 +9,6 @@ import torch.distributed as dist
 from torch.utils.data import DataLoader
 from torch.utils.data.distributed import DistributedSampler
 
-# the NCCL backend for GPU communication
-dist.init_process_group(backend="nccl")
-local_rank = int(os.environ["LOCAL_RANK"])
-world_size = int(os.environ["WORLD_SIZE"])
-torch.cuda.set_device(local_rank)
 
 def custom_collate(batch):
     """
@@ -27,62 +22,63 @@ def custom_collate(batch):
     return images, masks, labels, sample_ids
 
 def main():
+    local_rank = int(os.environ["LOCAL_RANK"])
+    torch.cuda.set_device(local_rank)
+    dist.init_process_group(backend="nccl")
+    world_size = dist.get_world_size()
+    rank = dist.get_rank()
+
     parser = argparse.ArgumentParser(
         description="Dual-Stream Feature Serialization Pre-computation Script"
     )
     parser.add_argument(
-        "--config", 
-        type=str, 
-        default="config.toml", 
-        help="Path to the TOML configuration file containing dataset and model parameters"
+        "--config",
+        type=str,
+        default="config.toml",
+        help="Path to the TOML configuration file containing dataset and model parameters",
     )
     args = parser.parse_args()
 
     print(f"[GPU {local_rank}] Loading configuration from: {args.config}")
-    
+
     with open(args.config, "rb") as f:
         config = tomllib.load(f)
-        
-    # Instantiate dataset WITHOUT transforms so it outputs clean PIL images
-    raw_dataset = MaterialDataset(config_path=args.config, transform=None)
-    
-    # Initialize the DistributedSampler to chunk the dataset
-    sampler = DistributedSampler(
-        raw_dataset, 
-        num_replicas=world_size, 
-        rank=local_rank, 
-        shuffle=False # Crucial: Keep order deterministic for caching
-    )
-    
-    # Create the DataLoader wrapping the dataset and sampler
-    dataloader = DataLoader(
-        raw_dataset, 
-        batch_size=config["training"]["batch_size"], 
-        sampler=sampler, 
-        drop_last=False,
-        collate_fn=custom_collate 
-    )
-    
-    # Initialize foundation model feature extraction systems
-    vision_extractor = VisionStreamExtractor()
-    language_extractor = LanguageStreamExtractor()
-    
-    # Move the internal PyTorch models to the assigned local GPU AND set to eval mode
-    if hasattr(vision_extractor, "backbone"):
-        vision_extractor.backbone = vision_extractor.backbone.to(local_rank)
-        vision_extractor.backbone.eval()
 
-    if hasattr(language_extractor, "clip_text_encoder"):
-        language_extractor.clip_text_encoder = language_extractor.clip_text_encoder.to(local_rank)
-        language_extractor.clip_text_encoder.eval() 
-        
-    # Run the offline serialization utility loop, passing the DATALOADER instead of raw_dataset
+    raw_dataset = MaterialDataset(config_path=args.config, transform=None)
+
+    sampler = DistributedSampler(raw_dataset, num_replicas=world_size, rank=rank, shuffle=False)
+    sampler.set_epoch(0)
+
+    dataloader = DataLoader(
+        raw_dataset,
+        batch_size=config["training"]["batch_size"],
+        sampler=sampler,
+        drop_last=False,
+        collate_fn=custom_collate,
+        num_workers=4,
+    )
+
+    # Stagger model loading so ranks don't peak GPU/system memory at the same time.
+    language_extractor = None
+    for r in range(world_size):
+        if local_rank == r:
+            language_extractor = LanguageStreamExtractor()
+        dist.barrier()
+
+    vision_extractor = None
+    for r in range(world_size):
+        if local_rank == r:
+            vision_extractor = VisionStreamExtractor()
+        dist.barrier()
+
     serialize_dataset_feature_distributed(
         dataloader=dataloader,
         vision_stream=vision_extractor,
         language_stream=language_extractor,
-        output_dir=config["data"]["tensor_cache_dir"]
+        output_dir=config["data"]["tensor_cache_dir"],
     )
+
+    dist.destroy_process_group()
 
 if __name__ == "__main__":
     main()
