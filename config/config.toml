@@ -1,22 +1,57 @@
+# Apple DMS -- LATEST-MODELS pipeline: DINOv3 ViT-L/16 (1024) + Qwen3-VL -> SigLIP2 text (768)
+#
+# Pair this with:
+#   src/vision_stream_latest_models.py + src/language_stream_latest_models.py
+#   run_serialization_latest_models.py  ->  train_latest_models.py
+#
+# For the base DINOv2/CLIP pipeline (run_serialization.py -> train.py) use
+# config/config_dinov2_clip.toml instead -- its vision_dim is 768, not 1024.
+
 [data]
 dataset_type = "apple_dms"
 image_dir = "/scratch2/Dense-Material-Segmentation/images"
 mask_dir = "/scratch2/Dense-Material-Segmentation/labels"
-labels_file = "/scratch2/Dense-Material-Segmentation/labels/labels.json"
-tensor_cache_dir = "/scratch2/SegObjectMaterial/tensor_cache_dir"
+# Rebuilt automatically on first run; the index now stores one entry per
+# CONNECTED COMPONENT, so any pre-existing labels.json must be removed first.
+labels_file = "/scratch2/soumo_roy/SegObjectMaterial/labels_instances.json"
+# Separate cache: DINOv3 features are 1024-d and must not mix with the
+# 768-d DINOv2 cache written by run_serialization.py.
+tensor_cache_dir = "/scratch2/soumo_roy/SegObjectMaterial/tensor_cache_dir_latest_models"
+
+# Connected-component filtering (measured on 400 real DMS masks):
+# keeping every component gives 7.5x more samples than the old per-(image,class)
+# scheme -- 2.45M samples / 47 GB / ~7.5x the VLM captioning time -- because 69%
+# of components are under 0.1% of the frame and crop to a few pixels.
+# A component is kept when area >= max(min_instance_area, min_instance_frac * frame).
+min_instance_area = 1000        # absolute pixel floor
+min_instance_frac = 0.001       # and at least 0.1% of the frame
+max_instances_per_class = 0     # 0 = keep all; set e.g. 3 to cap the long tail
+
 
 [model]
-vision_dim = 768
-language_dim = 768
-num_classes = 57 
+vision_dim = 1024     # DINOv3 ViT-L/16 CLS token
+language_dim = 768    # SigLIP2 base text embedding
+num_classes = 57
 
 [training]
-batch_size = 8
+batch_size = 32
+
+# Batch size for the OFFLINE SERIALIZATION pass, which is a completely different
+# memory regime from training: it pushes full-resolution images through the 7B
+# VLM, whereas [training].batch_size only moves cached 768-d vectors through a
+# small MLP. Measured on the 23.6 GiB 4090 -- static weights 16.2 GiB, so only
+# ~7.4 GiB is left: batch 8 peaks at 17.7 GiB, 16 at 19.2 GiB, and 32 OOMs.
+# 8 leaves headroom for a labmate's job to coexist; raise to 16 on a free card.
+serialization_batch_size = 8
 learning_rate = 5e-5
 epochs = 50
 train_ratio = 0.8  # 80% for training
 val_ratio = 0.2    # 20% for validation
-tensorboard_log_dir = "/scratch2/SegObjectMaterial/runs/material_classification_experiment"
+tensorboard_log_dir = "/scratch2/soumo_roy/SegObjectMaterial/runs/dms_dinov3_siglip2"
 
 [inference]
-checkpoint_path = "/scratch2/SegObjectMaterial/checkpoints/best_model_v2.pth"
+checkpoint_path = "/scratch2/soumo_roy/SegObjectMaterial/checkpoints/best_model_SigLIP_DINOv3.pth"
+
+[logging]
+wandb_project = "material-classification"
+wandb_run_name = "dinov3-siglip2"
