@@ -51,7 +51,11 @@ def main():
 
     dataloader = DataLoader(
         raw_dataset,
-        batch_size=config["training"]["batch_size"],
+        # Serialization batch, NOT the training batch -- see utils/serialization_job.py.
+        # [training].batch_size is 32 on DMS, which OOMs a 7B VLM on a 24 GiB card.
+        batch_size=config["training"].get(
+            "serialization_batch_size", config["training"]["batch_size"]
+        ),
         sampler=sampler,
         drop_last=False,
         collate_fn=custom_collate,
