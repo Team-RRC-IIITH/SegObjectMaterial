@@ -1,6 +1,6 @@
 # SegObjectMaterial
 Material segmentation using foundation models, for robotic grasping.
-The end goal is a **material-segmented point cloud of cluttered tabletop scenes**.
+The end goal is a **part and material-segmented point cloud of cluttered tabletop scenes**.
 
 ## Architecture
 ![image](./assests/arch_v3.png)
