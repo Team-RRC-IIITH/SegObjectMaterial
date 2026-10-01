@@ -1,0 +1,59 @@
+digraph SegObjectMaterial {
+  rankdir=TB; splines=ortho; nodesep=0.35; ranksep=0.5;
+  bgcolor="white";
+  node [shape=box style="rounded,filled" fontname="Helvetica" fontsize=11 margin="0.16,0.09"];
+  edge [fontname="Helvetica" fontsize=9 color="#555555" arrowsize=0.7];
+
+  subgraph cluster_data {
+    label="  1.  DATA  ·  per-instance masks + bounding boxes"; fontname="Helvetica-Bold"; fontsize=13;
+    style="rounded,filled"; fillcolor="#F4F7FB"; color="#8FA9C4";
+    dms  [fillcolor="#DCE8F5" color="#5B85B0" label="Apple DMS\n41,396 images · dense 56-class masks"];
+    fmd  [fillcolor="#DCE8F5" color="#5B85B0" label="FMD\n1,000 images · 10 classes"];
+    mds  [fillcolor="#EDF3FA" color="#5B85B0" label="MaterialDataset\nconnected components per class\narea ≥ max(1000px, 0.1% frame)\n→ 932,862 instances"];
+    fds  [fillcolor="#EDF3FA" color="#5B85B0" label="FMDDataset\none object per image"];
+    grd  [fillcolor="#C9DDF0" color="#3D6E99" label="src/grounding.py\nbinary mask → padded bbox"];
+    dms -> mds; fmd -> fds; mds -> grd; fds -> grd;
+  }
+
+  subgraph cluster_ser {
+    label="  2.  OFFLINE SERIALIZATION  ·  utils/serialization_job.py → serialize_dataset_feature()"; fontname="Helvetica-Bold"; fontsize=13;
+    style="rounded,filled"; fillcolor="#FBF6F0"; color="#C8A882";
+    vis [fillcolor="#FAE8D2" color="#B5813E" label="VISION STREAM  (frozen)\ncrop to bbox → resize → zero background\nbase:    DINOv2 ViT-B/14 → CLS  768-d\nlatest:  DINOv3 ViT-L/16 → CLS  1024-d"];
+    lan [fillcolor="#FAE8D2" color="#B5813E" label="LANGUAGE STREAM  (frozen)\nbbox-conditioned prompt → VLM caption → text encoder\nbase:    Qwen2.5-VL → CLIP ViT-L/14  768-d\nlatest:  Qwen3-VL  → SigLIP2        768-d"];
+    grd2 [fillcolor="#F5DFC0" color="#B5813E" shape=note label="guards\n• shape check [B,dim] before any write\n• atomic save, rejects 0-byte\n• OOM → halve batch, never die\n• resume: skips existing triplets"];
+    cache [fillcolor="#EED9BC" color="#8C6420" shape=cylinder style=filled label="TENSOR CACHE\n⟨id⟩_vision.pt · _language.pt · _label.pt\nid = ⟨image⟩__class⟨c⟩__inst⟨k⟩\nseparate dir per dataset × generation"];
+    vis -> cache; lan -> cache; grd2 -> cache [style=dashed arrowhead=none];
+  }
+
+  subgraph cluster_train {
+    label="  3.  TRAINING  ·  the only trainable part"; fontname="Helvetica-Bold"; fontsize=13;
+    style="rounded,filled"; fillcolor="#F2F8F2"; color="#8FBF8F";
+    std  [fillcolor="#DEEFDE" color="#5F9E5F" label="SerializedTensorDataset\nstratified + image-GROUPED split\n(prevents crops of one image\nleaking across train/val)"];
+    head [fillcolor="#CDE8CD" color="#3E7F3E" label="FUSION HEAD  ⟵ trainable\nGatedMaterialClassificationHead (default)\n· per-modality projection + learned gate\nMaterialClassificationHead (concat+MLP)"];
+    loss [fillcolor="#DEEFDE" color="#5F9E5F" label="Symmetric Cross-Entropy\nα=1.0, β=0.5  ·  ENet class weights\nW_i = 1 / log(1.02 + F_i/ΣF)"];
+    ckpt [fillcolor="#BFE0BF" color="#2F6B2F" shape=cylinder style=filled label="CHECKPOINT\nbest_model*.pth\n+ .resume.pth (optimizer+epoch)\n+ .split.json (held-out images)"];
+    std -> head; loss -> head [dir=back label=" backprop "]; head -> ckpt;
+  }
+
+  subgraph cluster_infer {
+    label="  4.  INFERENCE  ·  streams run live, head loaded from checkpoint"; fontname="Helvetica-Bold"; fontsize=13;
+    style="rounded,filled"; fillcolor="#F7F2F8"; color="#B296BE";
+    auto [fillcolor="#E8DCEE" color="#7E5B92" shape=note label="AUTO-DETECTION\nload_fusion_head() → head type from checkpoint keys\nbuild_streams()    → stream pair from config vision_dim\n(768 = base · 1024 = latest)"];
+    ev   [fillcolor="#EDE2F2" color="#7E5B92" label="evaluate.py\nmIoU / mAcc · per-class · confusion matrix"];
+    one  [fillcolor="#EDE2F2" color="#7E5B92" label="inference.py\nsingle image + mask → material"];
+    sf   [fillcolor="#E0CFE9" color="#5F3E73" label="single_frame_gt_pcd.py   ← recommended\none frame, one camera slot, GT masks\nno multi-view fusion → no smearing"];
+    mv   [fillcolor="#EDE2F2" color="#7E5B92" label="multi_view_gt_pcd.py\nper-instance fusion across views\n(feature averaging + confidence gate)"];
+    gc6d [fillcolor="#FBEAEA" color="#C08080" label="GraspClutter6D   (inference only — no material labels)\nRGB-D · calibrated multi-view · GT instance masks\ncamera slot = frame_id % 4   ·   slot 1 = 1920×1080"];
+    ply  [fillcolor="#D6C2E2" color="#4A2F5C" shape=cylinder style=filled label="MATERIAL POINT CLOUD\nback-project depth · colour by class\n.ply + _legend.json"];
+    gc6d -> sf [color="#C08080"]; gc6d -> mv [color="#C08080"];
+    sf -> ply; mv -> ply;
+    {rank=same; sf; mv;}
+  }
+
+  grd   -> vis   [lhead=cluster_ser];
+  grd   -> lan;
+  cache -> std   [label="  offline, write-once  "];
+  ckpt  -> auto  [label="  weights  "];
+  auto  -> ev; auto -> one; auto -> sf; auto -> mv;
+
+}

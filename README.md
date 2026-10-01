@@ -3,7 +3,7 @@ Material segmentation using foundation models, for robotic grasping.
 The end goal is a **material-segmented point cloud of cluttered tabletop scenes**.
 
 ## Architecture
-![image](./assests/arch_v2.png)
+![image](./assests/arch_v3.png)
 
 A frozen **vision stream** and a frozen **language stream** each embed an object,
 and a small trainable **fusion head** classifies the material:
@@ -313,6 +313,125 @@ bash utils/scene_material_pointcloud.sh
 
 Colour↔material mapping is written to a legend file such as
 `000000_frame_000001_GT_legend.json`.
+
+---
+
+## 6. Part-level material (SAM 3)
+
+Instead of one material per object, decompose each object into **named parts** and
+classify each part — "handle: wood, head: metal" rather than "hammer: wood".
+
+```bash
+# 2D: objects tinted + numbered, part masks solid and coloured by material
+pixi run python utils/part_material_image.py --scene 000000 \
+    --object_source sam3 --label_objects --output_dir results/partmaterial_sam3obj
+
+# 3D: object geometry in grey, part points coloured by material, single camera
+pixi run python utils/part_material_pointcloud.py --scene 000000 \
+    --object_source sam3 --output_dir results/partmaterial_sam3obj
+```
+
+Both are thin wrappers over `utils/part_common.py`, which owns object detection, part
+extraction and classification so the two cannot drift apart.
+
+| flag | meaning | default |
+|---|---|---|
+| `--object_source` | `gt` = GraspClutter6D masks; **`sam3` = detect objects, no annotations needed** | `gt` |
+| `--object_prompt` | SAM 3 concept for objects | `item` |
+| `--level` | `part` = parts inside each object; `object` = classify whole objects | `part` |
+| `--concepts` | part vocabulary (yours to choose) | handle, cap, lid, spout, blade, button, metal part, plastic part |
+| `--max_object_area_frac` | drop masks larger than this (the bin) | `0.15` |
+| `--object_alpha`, `--label_objects` | object tint opacity / number the masks | `0.40`, off |
+| `--include_objects` | 3D only: emit object points in grey as context | on |
+
+### What you get
+
+![part+material](./assests/part_material_example.png)
+
+Scene 000000, frame 000001. Objects 0–15 detected by SAM 3 `item`, each in its own light
+tint with a white outline; part masks solid on top, coloured by predicted material.
+
+| file | contents |
+|---|---|
+| `<scene>_<frame>_part_material.png` | the figure above |
+| `<scene>_<frame>_part_material.json` | one record per part: object, concept, part score, area fraction, material, confidence |
+| `<scene>_<frame>_part_material.ply` | object geometry in grey + part points coloured by material |
+| `<scene>_<frame>_part_material_legend.json` | colour↔material map, `<object context>` grey entry, and a per-part report |
+
+Scene 000000 yields **5 parts on 5 of 16 objects** — the other 11 are flat granola/cookie
+cartons with no parts to find, which is a property of the bin rather than a detector
+failure. Scene **000012** (power drill) gives 4 parts on a single object and is a much
+better showcase: `--scene 000012`.
+
+The 3D output pairs each part with its object: grey points give the scene the parts sit
+in, so a coloured handle is visibly attached to a jug rather than floating alone. Points
+are written once (objects are masked by the part union), and voxel downsampling — if you
+enable `--voxel_size` — runs **per part**, so a voxel can never merge two adjacent parts.
+
+### SAM 3 replaces the ground-truth masks
+
+`--object_source sam3` means the pipeline **no longer needs annotations** and can run on
+any scene. Measured on frame `000001` (camera slot 1):
+
+| scene | GT objects | SAM 3 `item` |
+|---|---|---|
+| 000000 | 16 | **16** (17 masks, 1 dropped as too large) |
+| 000001 | 17 | 18 |
+| 000003 | 11 | **11** |
+
+### !! The prompt matters enormously !!
+
+Scene 000000 at threshold 0.5, against 16 GT objects:
+
+| prompt | masks | best score |
+|---|---|---|
+| `objects` | **0** | 0.490 — *just* under the threshold |
+| `object` | 4 | 0.569 |
+| **`item`** | **17** | **0.930** |
+| `grocery item` | 16 | 0.952 |
+
+Abstract plurals score ~0.49 and silently return nothing. **Use a concrete singular
+noun.** `grocery item` degrades on non-grocery bins (8/11 on scene 000003), so match the
+prompt to the scene.
+
+Two further SAM 3 behaviours, both of which cost a debugging cycle to find:
+
+* **One concept per call.** The dot-separated multi-concept string GroundingDINO accepts
+  (`"handle. cap. lid."`) returns **zero** detections.
+* **It segments the whole image, not your object.** Ask for `cap` in a cluttered bin and
+  it fires on every neighbouring item too, so part masks are intersected with the target
+  object's mask (`>=70%` inside) and kept only if they cover 3–70% of it. Without that
+  filter, parts get attributed to the wrong object.
+
+### Honest state: geometry works, the classifier does not
+
+On scene 000000 the object and part geometry is good and reproducible — 16 objects every
+run, tight boundaries, part scores 0.51–0.97. The **material labels are not usable yet**:
+
+* ~1 of 5 parts correct, mean confidence **0.32** against a 0.10 chance baseline
+* `water` predicted repeatedly on a dry tabletop — FMD has no `cardboard`, and
+  `water`/`foliage` are impossible-but-available answers
+* **predictions are not reproducible**: the same part flipped `plastic → glass` between
+  two identical runs, and a legend written four minutes apart swapped `plastic → fabric`.
+  Near-chance confidence makes the argmax flip on sub-pixel mask differences.
+
+Report repeated runs, not a single value. The fix is not a better part detector — it is
+training on **DMS** (56 classes including `cardboard`, `plastic non-clear`, `metal`;
+cache already built; minutes to train) instead of FMD's 10 Flickr classes.
+
+> [!WARNING]
+> **GroundingDINO is broken under `transformers 5.x`.** `groundingdino 0.1.0` calls
+> `BertModel.get_head_mask`, which 5.x removed, so `load_model()` fails outright — this
+> affects `utils/preprocess_masks.py`, `utils/scene_inference.py` and
+> `utils/single_frame_pcd.py`. Its compiled `_C` extension is separately ABI-broken.
+> Use the transformers-native `AutoModelForZeroShotObjectDetection`
+> (`IDEA-Research/grounding-dino-base`) or SAM 3 instead — both are maintained and need
+> no compiled extension.
+
+> [!NOTE]
+> `facebook/sam3` is a **gated** HuggingFace repo: request access on its model page with
+> your HF account first. SAM 2 (`facebook/sam2.1-hiera-large`) is open if you need a
+> fallback, but it has no text-promptable concept segmentation.
 
 ---
 
