@@ -3,7 +3,7 @@ Material segmentation using foundation models, for robotic grasping.
 The end goal is a **part and material-segmented point cloud of cluttered tabletop scenes**.
 
 ## Architecture
-![image](./assests/arch_v2.png)
+![image](./assests/teaser_v1.png)
 
 *Full pipeline — data, serialization, training, inference. For the inference-only
 part+material flow, see [section 6](#6-part-level-material-sam-3).*
@@ -325,13 +325,15 @@ Instead of one material per object, decompose each object into **named parts** a
 classify each part — "handle: wood, head: metal" rather than "hammer: wood".
 
 ```bash
-# 2D: objects tinted + numbered, part masks solid and coloured by material
-pixi run python utils/part_material_image.py --scene 000000 \
-    --object_source sam3 --label_objects --output_dir results/partmaterial_sam3obj
+# 1. 2D run on GPU: also classifies each object's remaining area and saves the masks
+pixi run python utils/part_material_image.py --scene 000000 --object_source sam3 \
+    --part_source vlm --part_crop mask --label_objects --object_alpha 0.65 --part_alpha 0.90 \
+    --fill_rest --save_masks --output_dir results/partmaterial_vlm_3d
 
-# 3D: object geometry in grey, part points coloured by material, single camera
+# 2. Backproject exactly those masks: no models, CPU only, ~10 s
 pixi run python utils/part_material_pointcloud.py --scene 000000 \
-    --object_source sam3 --output_dir results/partmaterial_sam3obj
+    --masks results/partmaterial_vlm_3d/000000_000001_part_material_masks.npz \
+    --output_dir results/partmaterial_vlm_3d
 ```
 
 Both are thin wrappers over `utils/part_common.py`, which owns object detection, part

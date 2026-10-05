@@ -8,6 +8,12 @@ from stacking 52 views on top of each other.
 
     pixi run python utils/part_material_pointcloud.py --scene 000000
 
+Or back-project masks a 2D run already produced (no models, CPU only):
+
+    pixi run python utils/part_material_image.py ... --fill_rest --save_masks
+    pixi run python utils/part_material_pointcloud.py --scene 000000 \
+        --masks results/<dir>/000000_000001_part_material_masks.npz
+
 GC6D conventions this relies on (all verified in the sibling project):
   * cam_R_w2c / cam_t_w2c are camera-TO-world despite the name -- used directly
     as c2w, no inversion (--invert_extrinsics is there only to test that claim).
@@ -99,6 +105,10 @@ def main():
     ap.add_argument("--include_objects", dest="include_objects", action="store_true", default=True,
                     help="also emit each object's points in grey as context (default on)")
     ap.add_argument("--no_include_objects", dest="include_objects", action="store_false")
+    ap.add_argument("--masks", default=None,
+                    help="<stem>_masks.npz from part_material_image.py --save_masks: "
+                         "back-project exactly those masks and labels. No model runs, no GPU, "
+                         "and the cloud matches the 2D figure 1:1")
     ap.add_argument("--output_dir", default="results/partmaterial")
     args = ap.parse_args()
 
@@ -106,7 +116,20 @@ def main():
     os.makedirs(args.output_dir, exist_ok=True)
     scene_dir = os.path.join(args.data_root, args.scene)
 
-    if args.object_source == "gt":
+    colors_fixed = None
+    if args.masks:
+        z = np.load(args.masks)
+        meta = json.loads(str(z["meta"]))
+        if (meta["scene"], meta["frame_id"]) != (args.scene, args.frame_id):
+            raise SystemExit(f"--masks is scene {meta['scene']} frame {meta['frame_id']}, "
+                             f"but --scene {args.scene} --frame_id {args.frame_id}")
+        objs = list(zip(meta["objects"], z["object_masks"]))
+        parts = [dict(p, mask=m) for p, m in zip(meta["parts"], z["part_masks"])]
+        colors_fixed = {m: tuple(c) for m, c in meta["colors"].items()}
+        print(f"[masks] {args.masks}: {len(objs)} objects, "
+              f"{sum(not p.get('rest') for p in parts)} parts, "
+              f"{sum(bool(p.get('rest')) for p in parts)} rest regions -- no models run")
+    elif args.object_source == "gt":
         rgb, objs = load_frame_objects(scene_dir, args.frame_id)
         models = None
     else:
@@ -116,9 +139,12 @@ def main():
                                    threshold=args.object_threshold,
                                    max_area_frac=args.max_object_area_frac,
                                    models=models)
-    print(f"scene {args.scene} frame {args.frame_id}: {len(objs)} GT objects")
+    if not args.masks:
+        print(f"scene {args.scene} frame {args.frame_id}: {len(objs)} GT objects")
 
-    if args.level == "part":
+    if args.masks:
+        pass                    # parts (and rest regions) came from the .npz
+    elif args.level == "part":
         parts = extract_part_masks(rgb, objs, concepts=args.concepts,
                                    score_threshold=args.score_threshold,
                                    max_parts_per_object=args.max_parts, models=models)
@@ -132,15 +158,16 @@ def main():
 
     # Release SAM 3 before the ~18 GB material stack loads. Dropping the tuple
     # is the point: free_model alone cannot reclaim it while `models` holds it.
-    if models is not None:
+    if not args.masks and models is not None:
         models = None          # the tuple is the last reference -- drop it
         release_cuda_memory()
         print("[parts] SAM 3 released", flush=True)
-    parts, _ = classify_parts(rgb, parts, dict(
-        vision_dim=cfg["model"]["vision_dim"], language_dim=cfg["model"]["language_dim"],
-        num_classes=cfg["model"]["num_classes"],
-        checkpoint=args.ckpt or cfg["inference"]["checkpoint_path"],
-        classes_json=args.classes))
+    if not args.masks:
+        parts, _ = classify_parts(rgb, parts, dict(
+            vision_dim=cfg["model"]["vision_dim"], language_dim=cfg["model"]["language_dim"],
+            num_classes=cfg["model"]["num_classes"],
+            checkpoint=args.ckpt or cfg["inference"]["checkpoint_path"],
+            classes_json=args.classes))
 
     cam = json.load(open(resolve_scene_path(scene_dir, args.camera_json, "--camera_json")))
     entry = cam.get(args.frame_id) or cam[str(int(args.frame_id))]
@@ -152,10 +179,11 @@ def main():
     valid_depth = (depth > args.min_depth) & (depth < args.max_depth)
 
     mats = sorted({p["material"] for p in parts})
-    cmap = {m: tuple(int(c * 255) for c in plt.get_cmap("tab10")(i % 10)[:3])
-            for i, m in enumerate(mats)}
+    cmap = colors_fixed or {m: tuple(int(c * 255) for c in plt.get_cmap("tab10")(i % 10)[:3])
+                            for i, m in enumerate(mats)}
 
     pts, cols, report = [], [], []
+    n_obj_pts = 0
 
     # Object geometry in grey first, so the cloud shows the scene the parts sit
     # in rather than five disconnected slivers floating in space.
@@ -163,7 +191,6 @@ def main():
         part_union = np.zeros_like(valid_depth)
         for p in parts:
             part_union |= p["mask"]
-        n_obj_pts = 0
         for name, om in objs:
             sel = om & valid_depth & ~part_union
             if not sel.any():
@@ -176,7 +203,8 @@ def main():
             pts.append(xyz)
             cols.append(np.tile(np.array([150, 150, 150], np.uint8), (len(xyz), 1)))
             n_obj_pts += len(xyz)
-        print(f"  [context] {n_obj_pts} object points in grey from {len(objs)} objects")
+        print(f"  [context] {n_obj_pts} object points in grey from {len(objs)} objects"
+              + ("  (none: every object pixel has a part or rest label)" if n_obj_pts == 0 else ""))
     for p in parts:
         sel = p["mask"] & valid_depth
         n = int(sel.sum())
@@ -190,6 +218,7 @@ def main():
         pts.append(xyz)
         cols.append(np.tile(np.array(cmap[p["material"]], np.uint8), (len(xyz), 1)))
         report.append(dict(object=p["name"], part=p["concept"], material=p["material"],
+                           rest=bool(p.get("rest")),
                            confidence=p["confidence"], part_score=p["score"],
                            points=int(len(xyz))))
         print(f"  {p['name']} {p['concept']:<13} -> {p['material']:<9} "
@@ -205,7 +234,8 @@ def main():
     write_ply(ply, points, colors)
     legend = os.path.join(args.output_dir, stem + "_legend.json")
     json.dump(dict(colors={**{m: list(cmap[m]) for m in mats},
-                           **({"<object context>": [150, 150, 150]} if args.include_objects else {})},
+                           **({"<object context>": [150, 150, 150]}
+                              if args.include_objects and n_obj_pts else {})},
                    parts=report,
                    frame=args.frame_id, scene=args.scene,
                    camera_slot=int(args.frame_id) % 4),
