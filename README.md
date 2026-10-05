@@ -3,7 +3,10 @@ Material segmentation using foundation models, for robotic grasping.
 The end goal is a **part and material-segmented point cloud of cluttered tabletop scenes**.
 
 ## Architecture
-![image](./assests/arch_v3.png)
+![image](./assests/arch_v2.png)
+
+*Full pipeline — data, serialization, training, inference. For the inference-only
+part+material flow, see [section 6](#6-part-level-material-sam-3).*
 
 A frozen **vision stream** and a frozen **language stream** each embed an object,
 and a small trainable **fusion head** classifies the material:
@@ -341,8 +344,18 @@ extraction and classification so the two cannot drift apart.
 | `--level` | `part` = parts inside each object; `object` = classify whole objects | `part` |
 | `--concepts` | part vocabulary (yours to choose) | handle, cap, lid, spout, blade, button, metal part, plastic part |
 | `--max_object_area_frac` | drop masks larger than this (the bin) | `0.15` |
-| `--object_alpha`, `--label_objects` | object tint opacity / number the masks | `0.40`, off |
+| `--object_alpha`, `--part_alpha`, `--label_objects` | object tint opacity / part mask opacity / number the masks | `0.40`, `0.60`, off |
 | `--include_objects` | 3D only: emit object points in grey as context | on |
+| `--part_source` | 2D only: `fixed` = `--concepts` for every object; **`vlm` = Qwen3-VL names each object's own parts** (see below) | `fixed` |
+| `--part_crop` | 2D only: `mask` = object crop, background greyed out; `bbox` = plain padded box | `mask` |
+| `--max_vlm_parts` | 2D only: cap on parts Qwen3-VL may name per object | `5` |
+
+### Inference pipeline
+
+![part+material inference](./assests/arch_v3.png)
+
+Four stages, all inference-time — the only trained component is the fusion head.
+Source: `assests/arch_v3.dot` (`dot -Tpng -Gdpi=150 assests/arch_v3.dot -o assests/arch_v3.png`).
 
 ### What you get
 
@@ -367,6 +380,79 @@ The 3D output pairs each part with its object: grey points give the scene the pa
 in, so a coloured handle is visibly attached to a jug rather than floating alone. Points
 are written once (objects are masked by the part union), and voxel downsampling — if you
 enable `--voxel_size` — runs **per part**, so a voxel can never merge two adjacent parts.
+
+### VLM-named parts: Qwen3-VL proposes, SAM 3 segments
+
+A fixed part list asks every object about every concept, so flat cartons get asked
+for blades and spouts. With `--part_source vlm`, **Qwen3-VL looks at each object and
+names its own parts**, and only those names are sent to SAM 3 as part prompts.
+
+```bash
+pixi run python utils/part_material_image.py --scene 000000 --object_source sam3 \
+    --part_source vlm --part_crop mask --label_objects \
+    --object_alpha 0.65 --part_alpha 0.90 --output_dir results/partmaterial_vlm
+```
+
+The two alpha flags only make the masks easier to see in the figure; they do not change
+any detection or label.
+
+![VLM-named part+material](./assests/part_material_vlm_example.png)
+
+1. SAM 3 `item` detects the objects (16 on scene 000000).
+2. Each object is cropped with `--part_crop mask`: padded bounding box, every pixel
+   outside the object's mask set to neutral grey, so the model sees only the target.
+3. Qwen3-VL-8B is asked for `Object: <name>` / `Parts: a, b, c` (2–5 short names, the
+   whole object excluded) and the reply is parsed.
+4. SAM 3 segments **that object's own part names** on the **same masked crop**; the usual
+   `>=70%` inside / 3–70% of object filter applies, then the fusion head classifies each part.
+
+Qwen3-VL (~17.5 GB) and SAM 3 (~3.2 GB) do not fit on a 24 GB card together, so they run
+one after the other: SAM 3 is released, the VLM names all parts and is released, then
+SAM 3 is reloaded.
+
+An extra output, `<scene>_<frame>_part_vocab.json`, records the object name, parts and
+raw reply that Qwen3-VL gave for every object. Objects in the figure are labelled with
+the VLM's name.
+
+**Scene 000000, frame 000001, fixed list vs VLM-named:**
+
+| | fixed vocabulary (8 concepts) | **VLM-named** |
+|---|---|---|
+| SAM 3 part calls | 128 (16 × 8) | **48** (16 × 3) |
+| parts kept | 5 on 5 objects | **14 on 11 objects** |
+| hit rate (parts / calls) | 4 % | **29 %** |
+| mean material confidence | 0.32 | 0.37 |
+
+Parts the VLM names are materially coherent regions — a printed label is one material — so
+labels classify far better than the vague `plastic part` of the fixed list:
+`printed label → paper 0.53 / 0.40` on granola box 9, `label → paper 0.59` on a can,
+`handle → plastic 0.33` on a pitcher.
+
+What still goes wrong:
+
+* **Qwen3-VL misnamed 5 of 16 objects** on masked crops: a tipped jug became `megaphone`,
+  a cylinder `inhaler`, the paper under a pitcher `mirror fragment`, and two mostly
+  occluded slivers `paintbrush` and `knife`. With the background removed, an occluded
+  object seen at an odd angle has nothing to be recognised by.
+* **Naming errors propagate.** `mirror fragment` led SAM 3 to segment `reflective
+  surface` on what is actually a sheet of paper, a part that does not exist.
+* Caps, one handle and some labels land on wrong materials (`cap → metal 0.23`,
+  `cap → paper 0.32`, `handle → water 0.43`, box 11 `printed label → metal 0.30`):
+  the FMD-vocabulary problem below is unchanged.
+* **Materials change between identical runs.** Rerunning the same command gave the
+  same 16 objects, the same VLM names and parts and the same 14 part masks, but 4 of the
+  14 parts switched material (`green body` foliage → glass, a `cap` water → metal,
+  box 11 `printed label` paper → metal, `reflective surface` metal → paper). At
+  confidences of 0.2–0.4 the top label flips on tiny differences, so treat any single
+  part's label as unstable and report repeated runs.
+
+Context crops were tried for the naming step only: a plain bbox crop is worse (the VLM
+names the neighbouring granola box for 4 objects), while fading the background and
+outlining the target in red fixed 3 of the 5 names but broke one (`can → bar of soap`).
+Neither is in the code; masked crops remain the setting.
+
+`--part_source` / `--part_crop` exist in `part_material_image.py` only;
+`part_material_pointcloud.py` still uses the fixed vocabulary.
 
 ### SAM 3 replaces the ground-truth masks
 
