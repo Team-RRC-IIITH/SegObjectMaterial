@@ -1,0 +1,52 @@
+# MLP-head twin of config/fmd_config_latest_models.toml.
+# SAME embedding cache -- the head type does not change the cached features, so
+# nothing needs re-serializing. Only the checkpoint, TensorBoard dir and W&B run
+# differ, so this run can never overwrite the gated checkpoint.
+
+# FMD (Flickr Material Database) -- LATEST-MODELS pipeline:
+#   DINOv3 ViT-L/16  -> 1024-d vision
+#   Qwen3-VL -> SigLIP2 -> 768-d language
+#
+# Pair this with:
+#   run_serialization_FMD_latest_models.py
+#     -> train_latest_models.py --config config/fmd_config_latest_models.toml
+#
+# The dims below MUST match those streams. config/fmd_config.toml is the BASE
+# (DINOv2 768 + CLIP 768) equivalent; the two caches are NOT interchangeable,
+# which is why they live in separate directories.
+#
+# FMD is one object per image, so connected-component splitting does not apply.
+
+[data]
+dataset_type = "FMD"
+image_dir = "/scratch2/FMD/image"
+mask_dir = "/scratch2/FMD/mask"
+tensor_cache_dir = "/scratch2/soumo_roy/SegObjectMaterial/fmd_cache_dir_latest_models"
+
+[model]
+# fusion head: "gated" (GMU) or "mlp" (concat+MLP). Read by train_latest_models.py; a contradicting --fusion flag is an error, so checkpoint_path can't hold the wrong head.
+fusion = "mlp"
+vision_dim = 1024     # DINOv3 ViT-L/16 CLS token
+language_dim = 768    # SigLIP2 base text embedding
+num_classes = 10
+
+[training]
+batch_size = 8
+
+# Serialization is a different memory regime from training: it pushes full
+# images through an 8B VLM, while [training].batch_size only moves cached
+# vectors through a small MLP. Qwen3-VL-8B + DINOv3 ViT-L are both larger than
+# the base pair, so keep this conservative. 8 measured safe on the 23.6 GiB 4090.
+serialization_batch_size = 8
+learning_rate = 5e-5
+epochs = 50
+train_ratio = 0.8
+val_ratio = 0.2
+tensorboard_log_dir = "/scratch2/soumo_roy/SegObjectMaterial/runs/fmd_dinov3_siglip2_mlp"
+
+[inference]
+checkpoint_path = "/scratch2/soumo_roy/SegObjectMaterial/checkpoints/best_model_fmd_latest_mlp.pth"
+
+[logging]
+wandb_project = "material-classification"
+wandb_run_name = "fmd-dinov3-siglip2-mlp"

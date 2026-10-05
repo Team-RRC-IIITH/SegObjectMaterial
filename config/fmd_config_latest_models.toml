@@ -19,6 +19,8 @@ mask_dir = "/scratch2/FMD/mask"
 tensor_cache_dir = "/scratch2/soumo_roy/SegObjectMaterial/fmd_cache_dir_latest_models"
 
 [model]
+# fusion head: "gated" (GMU) or "mlp" (concat+MLP). Read by train_latest_models.py; a contradicting --fusion flag is an error, so checkpoint_path can't hold the wrong head.
+fusion = "gated"
 vision_dim = 1024     # DINOv3 ViT-L/16 CLS token
 language_dim = 768    # SigLIP2 base text embedding
 num_classes = 10
