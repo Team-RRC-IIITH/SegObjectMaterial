@@ -108,9 +108,117 @@ def detect_objects_sam3(rgb, prompt="item", threshold=0.50, min_area=2000,
     return objs
 
 
+CROP_PAD = 0.20
+CROP_BG = (128, 128, 128)   # neutral grey: not a colour any part concept should match
+
+
+def object_crop(rgb, gt, mode="mask"):
+    """
+    Crop one object for part-level work.
+
+    mode="bbox": padded bounding box -- neighbouring items stay visible.
+    mode="mask": same box, but every pixel outside the object's mask is set to
+                 neutral grey, so the model sees ONLY the target object.
+
+    "mask" matters because SAM 3 segments a concept across the whole image it is
+    given: with a bbox crop it fires on neighbours in the bin, and the same goes
+    for Qwen3-VL describing "the object" in a cluttered crop.
+    Returns (crop PIL, gt mask in crop coords, (x0, y0, x1, y1)).
+    """
+    W, H = rgb.size
+    ys, xs = np.where(gt)
+    pw, ph = int((xs.max() - xs.min()) * CROP_PAD), int((ys.max() - ys.min()) * CROP_PAD)
+    x0, y0 = max(0, xs.min() - pw), max(0, ys.min() - ph)
+    x1, y1 = min(W, xs.max() + pw), min(H, ys.max() + ph)
+    gt_crop = gt[y0:y1, x0:x1]
+    crop = rgb.crop((x0, y0, x1, y1))
+    if mode == "mask":
+        arr = np.asarray(crop).copy()
+        arr[~gt_crop] = CROP_BG
+        crop = Image.fromarray(arr)
+    return crop, gt_crop, (x0, y0, x1, y1)
+
+
+PART_PROMPT = (
+    "The image shows one object on a plain grey background. Identify the object and "
+    "list its distinct physical parts -- especially parts that could be made of a "
+    "different material, or that a robot could grasp.\n"
+    "Answer in exactly this format:\n"
+    "Object: <name>\n"
+    "Parts: <part 1>, <part 2>, <part 3>\n"
+    "Use 2 to {k} short lowercase part names. Do not list the whole object as a part."
+)
+
+
+def _parse_parts(text, k):
+    """Pull 'Object: x' / 'Parts: a, b, c' out of a free-form VLM reply."""
+    import re
+    obj, parts = "", []
+    for line in text.splitlines():
+        low = line.strip().lower()
+        if low.startswith("object:"):
+            obj = low.split(":", 1)[1].strip(" .")
+        elif low.startswith("parts:"):
+            raw = low.split(":", 1)[1]
+            parts = [re.sub(r"^[\s\-\*\d\.\)]+", "", p).strip(" .") for p in
+                     re.split(r",|;|\band\b|\n|\s\d+[\.\)]\s*", raw)]
+    seen, out = set(), []
+    for p in parts:
+        if p and p != obj and len(p) <= 30 and p not in seen:
+            seen.add(p); out.append(p)
+    return obj, out[:k]
+
+
+def describe_parts_vlm(rgb, object_masks, max_parts=5, crop_mode="mask",
+                       model_id="Qwen/Qwen3-VL-8B-Instruct", verbose=True):
+    """
+    Ask Qwen3-VL to name each object and list ITS parts.
+
+    Gives every object its own part vocabulary instead of asking all of them about
+    a fixed list -- with the fixed list, 96% of SAM 3 calls on scene 000000 found
+    nothing, because flat cartons were asked about blades and spouts.
+
+    Loads Qwen3-VL (~17.5 GB), uses it, and releases it before returning: it and
+    SAM 3 do not fit on a 24 GB card together.
+    Returns {object_name: {"object": str, "parts": [str], "raw": str}}.
+    """
+    from transformers import AutoProcessor, Qwen3VLForConditionalGeneration
+
+    dev = 0 if torch.cuda.is_available() else "cpu"
+    proc = AutoProcessor.from_pretrained(model_id)
+    vlm = Qwen3VLForConditionalGeneration.from_pretrained(
+        model_id, device_map={"": dev}, attn_implementation="sdpa").eval()
+    prompt = PART_PROMPT.format(k=max_parts)
+    if verbose:
+        print(f"[vlm] Qwen3-VL naming parts for {len(object_masks)} objects "
+              f"({crop_mode} crops)", flush=True)
+
+    out = {}
+    for name, gt in object_masks:
+        crop, _, _ = object_crop(rgb, gt, crop_mode)
+        text = proc.apply_chat_template(
+            [{"role": "user", "content": [{"type": "image"}, {"type": "text", "text": prompt}]}],
+            tokenize=False, add_generation_prompt=True)
+        inp = proc(text=[text], images=[crop], return_tensors="pt").to(vlm.device)
+        with torch.no_grad():
+            gen = vlm.generate(**inp, max_new_tokens=60, do_sample=False)
+        reply = proc.batch_decode(gen[:, inp.input_ids.shape[1]:], skip_special_tokens=True)[0]
+        obj, parts = _parse_parts(reply, max_parts)
+        out[name] = dict(object=obj, parts=parts, raw=reply.strip())
+        if verbose:
+            print(f"  {name}: {obj or '?':<22} -> {parts}", flush=True)
+
+    vlm = None; proc = None
+    release_cuda_memory()
+    if verbose:
+        print("[vlm] Qwen3-VL released", flush=True)
+    return out
+
+
 def extract_part_masks(rgb, object_masks, concepts=None, score_threshold=0.50,
                        max_parts_per_object=5, device=None, verbose=True,
-                       models=None, keep_loaded=False):
+                       models=None, keep_loaded=False, concepts_per_object=None,
+                       crop_mode="bbox"):
     """
     SAM 3 part masks for each object, in FULL-FRAME coordinates.
 
@@ -127,20 +235,21 @@ def extract_part_masks(rgb, object_masks, concepts=None, score_threshold=0.50,
     out = []
 
     for name, gt in object_masks:
-        ys, xs = np.where(gt)
-        if len(ys) == 0:
+        if not gt.any():
             continue
-        # Crop to a padded box: SAM 3 resizes its input, so a full 1920x1080
-        # frame would shrink a 120 px part past the point of detection.
-        pw, ph = int((xs.max() - xs.min()) * 0.2), int((ys.max() - ys.min()) * 0.2)
-        bx0, by0 = max(0, xs.min() - pw), max(0, ys.min() - ph)
-        bx1, by1 = min(W, xs.max() + pw), min(H, ys.max() + ph)
-        crop = rgb.crop((bx0, by0, bx1, by1))
+        # Shared with describe_parts_vlm, so SAM 3 sees exactly the image the VLM
+        # named the parts from. SAM 3 resizes its input, so cropping is also what
+        # keeps a ~120 px part from shrinking past detection in a 1920x1080 frame.
+        crop, gt_crop, (bx0, by0, bx1, by1) = object_crop(rgb, gt, crop_mode)
         cw, ch = crop.size
-        gt_crop = gt[by0:by1, bx0:bx1]
+        obj_concepts = (concepts_per_object or {}).get(name, concepts)
+        if not obj_concepts:
+            if verbose:
+                print(f"  {name}: no part names -- skipped", flush=True)
+            continue
 
         found = []
-        for concept in concepts:
+        for concept in obj_concepts:
             inputs = processor(images=crop, text=concept, return_tensors="pt").to(device)
             with torch.no_grad():
                 res = sam(**inputs)
