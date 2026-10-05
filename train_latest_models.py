@@ -17,13 +17,25 @@ from src.losses import SymmetricCrossEntropyLoss, compute_enet_class_weights
 
 def train_pipeline(
     config_path: str = "config/config.toml",
-    fusion_type: str = "gated",
+    fusion_type: str = None,
     loss_type: str = "sce",
     seed: int = 42,
     resume: bool = False,
 ):
     with open(config_path, "rb") as f:
         config = tomllib.load(f)
+
+    # The head type belongs to the CONFIG, because the config also names the
+    # checkpoint it is written to. Choosing it only by a CLI flag meant an "mlp"
+    # config run without --fusion mlp silently trained a GATED head into the
+    # mlp checkpoint path. A flag that contradicts the config is now an error.
+    cfg_fusion = config["model"].get("fusion")
+    if fusion_type and cfg_fusion and fusion_type != cfg_fusion:
+        raise SystemExit(
+            f"--fusion {fusion_type} contradicts [model] fusion = \"{cfg_fusion}\" in "
+            f"{config_path}. Its checkpoint_path would then hold the wrong head type.\n"
+            f"Drop the flag, or use the config written for that head.")
+    fusion_type = fusion_type or cfg_fusion or "gated"
 
     cache_dir = config["data"]["tensor_cache_dir"]
     full_dataset = SerializedTensorDataset(cache_dir=cache_dir)
@@ -365,7 +377,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--fusion",
         type=str,
-        default="gated",
+        default=None,
         choices=["gated", "mlp"],
         help="'gated' = cross-modal gated head; 'mlp' = original concat+MLP head",
     )
