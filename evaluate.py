@@ -17,7 +17,7 @@ import seaborn as sns
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
 from utils.dataset import SerializedTensorDataset, stratified_group_split
-from src.fusion_classifier import build_fusion_head
+from src.fusion_classifier import load_fusion_head
 
 def compute_metrics(conf_matrix):
     """
@@ -94,7 +94,7 @@ def resolve_eval_split(full_dataset, config, ckpt_path, split_mode, seed):
     return eval_dataset
 
 
-def plot_confusion_matrix(conf_matrix, class_names, dataset_name, output_dir):
+def plot_confusion_matrix(conf_matrix, class_names, dataset_name, output_dir, out_name=None):
     """Row-normalised confusion heatmap -- surfaces systematic material confusions."""
     os.makedirs(output_dir, exist_ok=True)
 
@@ -126,7 +126,7 @@ def plot_confusion_matrix(conf_matrix, class_names, dataset_name, output_dir):
     plt.yticks(rotation=0)
     plt.tight_layout()
 
-    out_path = os.path.join(output_dir, f"{dataset_name}_confusion_matrix.png")
+    out_path = os.path.join(output_dir, f"{out_name or dataset_name}_confusion_matrix.png")
     plt.savefig(out_path, dpi=200)
     plt.close()
 
@@ -151,11 +151,23 @@ def load_class_names(classes_path, num_classes):
     return [f"class_{i}" for i in range(num_classes)]
 
 
+DATASET_LABELS = {"apple_dms": "DMS", "FMD": "FMD"}
+
+
 def evaluate(config_path, cache_dir, dataset_name, classes_path, fusion_type,
-             split_mode, seed, output_dir):
+             split_mode, seed, output_dir, output_name=None):
     print(f"Loading configuration from: {config_path}")
     with open(config_path, "rb") as f:
         config = tomllib.load(f)
+
+    # Outputs are named after the CONFIG, because the config is what names the
+    # checkpoint. Naming them after --dataset_name alone let every head's DMS
+    # eval write the same DMS_metrics.json, so evaluating LMF silently replaced
+    # the gated result.
+    if dataset_name is None:
+        dataset_name = DATASET_LABELS.get(config["data"].get("dataset_type"), "dataset")
+    output_name = output_name or (
+        f"{dataset_name}_{os.path.splitext(os.path.basename(config_path))[0]}")
 
     print(f"Loading cached tensors for {dataset_name} from: {cache_dir}")
     try:
@@ -177,19 +189,21 @@ def evaluate(config_path, cache_dir, dataset_name, classes_path, fusion_type,
 
     print("Initializing Model...")
 
-    model = build_fusion_head(
-        fusion_type=fusion_type,
+    print(f"Loading weights from: {ckpt_path}")
+    if not os.path.exists(ckpt_path):
+        raise SystemExit(f"Checkpoint not found at {ckpt_path} -- nothing to evaluate.")
+    # Head type is read from the checkpoint's own keys, so an MLP checkpoint
+    # evaluates correctly without remembering to pass --fusion mlp.
+    model, detected = load_fusion_head(
+        ckpt_path,
         vision_dim=config["model"]["vision_dim"],
         language_dim=config["model"]["language_dim"],
         num_classes=num_classes,
-    ).to(device)
-    print(f"Fusion head: {type(model).__name__}")
-
-    print(f"Loading weights from: {ckpt_path}")
-    if os.path.exists(ckpt_path):
-        model.load_state_dict(torch.load(ckpt_path, map_location=device))
-    else:
-        print(f"Warning: Checkpoint not found at {ckpt_path}. Reported numbers are meaningless.")
+        device=device,
+        fusion_type=fusion_type,
+    )
+    fusion_type = detected
+    print(f"Fusion head: {detected} (detected from checkpoint)")
 
     model.eval()
 
@@ -228,14 +242,16 @@ def evaluate(config_path, cache_dir, dataset_name, classes_path, fusion_type,
         print(f"{name:>24}  {class_acc[idx]:6.2f}  {class_iou[idx]:6.2f}  {support[idx]:8d}{marker}")
     print("="*50)
 
-    plot_path = plot_confusion_matrix(conf_matrix, class_names, dataset_name, output_dir)
+    plot_path = plot_confusion_matrix(conf_matrix, class_names, dataset_name, output_dir,
+                                      out_name=output_name)
     print(f"Confusion matrix written to {plot_path}")
 
-    metrics_path = os.path.join(output_dir, f"{dataset_name}_metrics.json")
+    metrics_path = os.path.join(output_dir, f"{output_name}_metrics.json")
     with open(metrics_path, "w") as f:
         json.dump(
             {
                 "dataset": dataset_name,
+                "config": config_path,
                 "checkpoint": ckpt_path,
                 "fusion_type": fusion_type,
                 "num_eval_samples": int(len(eval_dataset)),
@@ -259,11 +275,16 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Evaluate dual-stream model on cached datasets.")
     parser.add_argument("--config", type=str, default="config/config.toml")
     parser.add_argument("--cache_dir", type=str, required=True, help="Path to the tensor_cache_dir for the target evaluation dataset.")
-    parser.add_argument("--dataset_name", type=str, default="FMD", help="Name of the dataset being evaluated (e.g., FMD, DMS)")
+    parser.add_argument("--dataset_name", type=str, default=None,
+                        help="Dataset label for printing/metrics (default: from the config's "
+                             "[data] dataset_type -- DMS or FMD)")
+    parser.add_argument("--output_name", type=str, default=None,
+                        help="Output file stem (default: <dataset>_<config file stem>, e.g. "
+                             "DMS_config_latest_models_lmf), so heads never overwrite each other")
     parser.add_argument("--classes", type=str, default=None,
                         help="JSON with {'names': [...]} so per-class rows are named, not numbered.")
-    parser.add_argument("--fusion", type=str, default="gated", choices=["gated", "mlp"],
-                        help="Must match the head the checkpoint was trained with.")
+    parser.add_argument("--fusion", type=str, default="auto", choices=["auto", "gated", "mlp", "lmf"],
+                        help="Head type. auto (default) reads it from the checkpoint.")
     parser.add_argument("--split_mode", type=str, default="auto",
                         choices=["auto", "stratified_group", "random"],
                         help="'auto' prefers the checkpoint's split manifest; 'random' reproduces raw train.py's split.")
@@ -273,4 +294,4 @@ if __name__ == "__main__":
 
     args = parser.parse_args()
     evaluate(args.config, args.cache_dir, args.dataset_name, args.classes,
-             args.fusion, args.split_mode, args.seed, args.output_dir)
+             args.fusion, args.split_mode, args.seed, args.output_dir, args.output_name)
