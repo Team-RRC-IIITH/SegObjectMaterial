@@ -11,7 +11,7 @@ from tqdm import tqdm
 import wandb
 
 from utils.dataset import SerializedTensorDataset, stratified_group_split
-from src.fusion_classifier import build_fusion_head
+from src.fusion_classifier import build_fusion_head, head_kwargs_from_config
 from src.losses import SymmetricCrossEntropyLoss, compute_enet_class_weights
 
 
@@ -84,13 +84,15 @@ def train_pipeline(
     
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
+    head_kwargs = head_kwargs_from_config(fusion_type, config["model"])
     model = build_fusion_head(
         fusion_type=fusion_type,
         vision_dim=config["model"]["vision_dim"],
         language_dim=config["model"]["language_dim"],
         num_classes=config["model"]["num_classes"],
+        **head_kwargs,
     ).to(device)
-    print(f"[Model] Fusion head: {type(model).__name__}")
+    print(f"[Model] Fusion head: {type(model).__name__} {head_kwargs or ''}")
 
     wandb.watch(model, log="all", log_freq=10)
 
@@ -118,11 +120,30 @@ def train_pipeline(
 
     print(f"[Loss] Class weight range: {class_weights.min():.2f} - {class_weights.max():.2f}")
 
+    # Regularisation / schedule knobs, all optional in [training]. Defaults
+    # reproduce every run made before they existed (wd 1e-4, constant LR, no
+    # early stopping), so old configs train exactly as before.
+    tcfg = config["training"]
+    weight_decay = float(tcfg.get("weight_decay", 1e-4))
+    lr_schedule = tcfg.get("lr_schedule", "constant")
+    min_lr = float(tcfg.get("min_lr", 0.0))
+    patience = int(tcfg.get("early_stopping_patience", 0))   # 0 = off
+    if lr_schedule not in ("constant", "cosine"):
+        raise SystemExit(f"[training] lr_schedule must be 'constant' or 'cosine', got {lr_schedule!r}")
+
     optimizer = optim.AdamW(
         model.parameters(),
-        lr=config["training"]["learning_rate"],
-        weight_decay=1e-4
+        lr=tcfg["learning_rate"],
+        weight_decay=weight_decay,
     )
+    # Cosine decays over the full epoch budget, stepped once per epoch. Early
+    # stopping may end the run before the LR reaches min_lr -- that is fine.
+    scheduler = (optim.lr_scheduler.CosineAnnealingLR(
+                     optimizer, T_max=tcfg["epochs"], eta_min=min_lr)
+                 if lr_schedule == "cosine" else None)
+    print(f"[Optim] AdamW lr={tcfg['learning_rate']:g} weight_decay={weight_decay:g} | "
+          f"schedule={lr_schedule}" + (f" (min_lr={min_lr:g})" if scheduler else "") +
+          f" | early stopping: " + (f"patience {patience}" if patience else "off"))
 
     _report_model_size(model, config["training"]["batch_size"])
 
@@ -132,12 +153,13 @@ def train_pipeline(
     global_step = 0
     best_val_loss = float('inf')
     start_epoch = 0
+    epochs_since_best = 0
 
     # Resume from the rolling state file, if asked and one exists
     ckpt_path = config["inference"]["checkpoint_path"]
     if resume:
-        start_epoch, global_step, best_val_loss = _load_resume_state(
-            ckpt_path, model, optimizer, device
+        start_epoch, global_step, best_val_loss, epochs_since_best = _load_resume_state(
+            ckpt_path, model, optimizer, device, scheduler
         )
 
     print("\n[Pipeline] Starting FMMC Training Loop..."
@@ -246,6 +268,7 @@ def train_pipeline(
             "train/accuracy": train_accuracy, 
             "val/loss": epoch_val_loss,
             "val/accuracy": val_accuracy,
+            "lr": optimizer.param_groups[0]["lr"],
             "epoch": epoch + 1
         })
         
@@ -256,26 +279,10 @@ def train_pipeline(
             f"Val Loss: {epoch_val_loss:.4f} - Acc: {val_accuracy*100:.2f}%"
         )
         
-        # Rolling resume state, written EVERY epoch (not just on improvement) so
-        # a killed run restarts from the last epoch rather than the last best one.
-        os.makedirs(os.path.dirname(ckpt_path), exist_ok=True)
-        torch.save(
-            {
-                "epoch": epoch,
-                "global_step": global_step,
-                "best_val_loss": best_val_loss,
-                "model_state": model.state_dict(),
-                "optimizer_state": optimizer.state_dict(),
-                "fusion_type": fusion_type,
-                "loss_type": loss_type,
-                "seed": seed,
-            },
-            os.path.splitext(ckpt_path)[0] + ".resume.pth",
-        )
-
         # Checkpoint saving on best validation loss
         if epoch_val_loss < best_val_loss:
             best_val_loss = epoch_val_loss
+            epochs_since_best = 0
             torch.save(model.state_dict(), ckpt_path)
 
             # Persist the held-out split next to the checkpoint so evaluate.py
@@ -291,6 +298,37 @@ def train_pipeline(
                 loss_type=loss_type,
             )
             print(f"  └── [*] New best model saved -> Val Loss: {best_val_loss:.4f}")
+        else:
+            epochs_since_best += 1
+
+        writer.add_scalar("LR/epoch", optimizer.param_groups[0]["lr"], epoch)
+        if scheduler is not None:
+            scheduler.step()
+
+        # Rolling resume state, written EVERY epoch (not just on improvement) so
+        # a killed run restarts from the last epoch rather than the last best one.
+        os.makedirs(os.path.dirname(ckpt_path), exist_ok=True)
+        torch.save(
+            {
+                "epoch": epoch,
+                "global_step": global_step,
+                "best_val_loss": best_val_loss,
+                "epochs_since_best": epochs_since_best,
+                "scheduler_state": scheduler.state_dict() if scheduler else None,
+                "model_state": model.state_dict(),
+                "optimizer_state": optimizer.state_dict(),
+                "fusion_type": fusion_type,
+                "loss_type": loss_type,
+                "seed": seed,
+            },
+            os.path.splitext(ckpt_path)[0] + ".resume.pth",
+        )
+
+        if patience and epochs_since_best >= patience:
+            print(f"[EarlyStop] No val-loss improvement for {patience} epochs -- stopping "
+                  f"after epoch {epoch+1}. Best val loss {best_val_loss:.4f} is already "
+                  f"saved at {ckpt_path}.")
+            break
 
     writer.close()
     print("\n[Pipeline] Training successfully completed.")
@@ -319,29 +357,42 @@ def _report_model_size(model, batch_size):
               f"{torch.cuda.get_device_properties(0).total_memory / 1024**3:.1f} GiB total")
 
 
-def _load_resume_state(ckpt_path, model, optimizer, device):
+def _load_resume_state(ckpt_path, model, optimizer, device, scheduler=None):
     """
     Restore model + optimizer + epoch from a previous run's rolling state.
 
-    Returns (start_epoch, global_step, best_val_loss); zeros if there is nothing
-    to resume from. Loading the OPTIMIZER state matters -- restoring weights
+    Returns (start_epoch, global_step, best_val_loss, epochs_since_best); zeros
+    if there is nothing to resume from. Loading the OPTIMIZER state matters -- restoring weights
     alone resets AdamW's moments and visibly disturbs the loss curve on restart.
     """
     resume_path = os.path.splitext(ckpt_path)[0] + ".resume.pth"
 
     if not os.path.exists(resume_path):
         print(f"[Resume] No state at {resume_path}; starting from scratch.")
-        return 0, 0, float("inf")
+        return 0, 0, float("inf"), 0
 
     state = torch.load(resume_path, map_location=device, weights_only=False)
     model.load_state_dict(state["model_state"])
     optimizer.load_state_dict(state["optimizer_state"])
 
     start_epoch = int(state["epoch"]) + 1
+    if scheduler is not None:
+        # Recompute the cosine position against the CURRENT budget rather than
+        # restoring the saved scheduler verbatim: a restored T_max from a shorter
+        # run makes the LR climb back up once it passes the old end (cosine is
+        # periodic) -- measured 0 -> 4.3e-5 when resuming a 4-epoch run at 8.
+        # Also covers resume files written before schedules existed.
+        import math
+        T, eta = scheduler.T_max, scheduler.eta_min
+        scheduler.last_epoch = start_epoch
+        for g, base in zip(optimizer.param_groups, scheduler.base_lrs):
+            g["lr"] = eta + (base - eta) * (1 + math.cos(math.pi * min(start_epoch, T) / T)) / 2
+        scheduler._last_lr = [g["lr"] for g in optimizer.param_groups]
     print(f"[Resume] Loaded {os.path.basename(resume_path)} "
           f"-- continuing from epoch {start_epoch}, best val loss {state['best_val_loss']:.4f}")
 
-    return start_epoch, int(state.get("global_step", 0)), float(state["best_val_loss"])
+    return (start_epoch, int(state.get("global_step", 0)), float(state["best_val_loss"]),
+            int(state.get("epochs_since_best", 0)))
 
 
 def _save_split_manifest(ckpt_path, val_groups, seed, val_ratio, fusion_type, loss_type):
@@ -378,8 +429,9 @@ if __name__ == "__main__":
         "--fusion",
         type=str,
         default=None,
-        choices=["gated", "mlp"],
-        help="'gated' = cross-modal gated head; 'mlp' = original concat+MLP head",
+        choices=["gated", "mlp", "lmf"],
+        help="'gated' = cross-modal gated head; 'mlp' = original concat+MLP head; "
+             "'lmf' = low-rank multimodal fusion (rank/hidden/modality_dropout from [model])",
     )
     parser.add_argument(
         "--loss",
