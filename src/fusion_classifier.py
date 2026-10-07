@@ -128,25 +128,162 @@ class GatedMaterialClassificationHead(nn.Module):
         return self.classifier(fused)
 
 
+class LowRankFusionHead(nn.Module):
+    """
+    Low-rank Multimodal Fusion (LMF; Liu et al., ACL 2018).
+
+    Tensor Fusion (Zadeh et al. 2017) classifies the outer product of the two
+    streams, each padded with a constant 1:
+
+        Z = [fvis ; 1] (x) [ftxt ; 1]          (1025 x 769 ~ 788k dims here)
+
+    The appended 1 makes Z contain fvis alone, ftxt alone AND every pairwise
+    product fvis_i * ftxt_j -- the multiplicative cross-modal interaction that
+    concat+MLP and the GMU cannot express directly. LMF never materialises Z: it
+    factorises the weight tensor into `rank` modality-specific factors,
+
+        h = sum_r  w_r * ( [fvis;1] W_v^r )  (.)  ( [ftxt;1] W_t^r )  + b
+
+    which costs rank * (d_v + d_t + 2) * hidden parameters instead of
+    d_v * d_t * hidden. Rank 4 / hidden 256 is ~1.84M fusion parameters --
+    deliberately close to the gated head (~1.97M total), so a comparison between
+    the two measures the fusion operator, not model size.
+
+    Additions over the paper, both for frozen-feature inputs:
+      * LayerNorm on each stream first. DINOv3 CLS and SigLIP2 embeddings differ
+        in scale, and a product of two projections amplifies that mismatch.
+      * modality_dropout: during training, zero one stream for this fraction of
+        samples (split evenly between vision and language). Because of the
+        appended 1, a zeroed stream reduces the product to the OTHER stream's
+        unimodal term, so the head learns to classify from either stream alone --
+        robustness to a hallucinated caption or an uninformative crop.
+    """
+
+    def __init__(
+        self,
+        vision_dim: int,
+        language_dim: int,
+        num_classes: int,
+        rank: int = 4,
+        hidden_dim: int = 256,
+        dropout: float = 0.5,
+        modality_dropout: float = 0.0,
+    ) -> None:
+        super().__init__()
+        if not 0.0 <= modality_dropout < 1.0:
+            raise ValueError(f"modality_dropout must be in [0, 1), got {modality_dropout}")
+
+        self.vision_dim = vision_dim
+        self.language_dim = language_dim
+        self.rank = rank
+        self.hidden_dim = hidden_dim
+        self.modality_dropout = modality_dropout
+
+        self.vision_norm = nn.LayerNorm(vision_dim)
+        self.language_norm = nn.LayerNorm(language_dim)
+
+        # (rank, d+1, hidden): one factor per rank; the +1 row multiplies the
+        # appended constant and carries the unimodal terms.
+        self.vision_factor = nn.Parameter(torch.empty(rank, vision_dim + 1, hidden_dim))
+        self.language_factor = nn.Parameter(torch.empty(rank, language_dim + 1, hidden_dim))
+        self.fusion_weights = nn.Parameter(torch.empty(1, rank))
+        self.fusion_bias = nn.Parameter(torch.zeros(1, hidden_dim))
+
+        # Xavier per rank slice. Xavier on the whole 3-D tensor folds hidden_dim
+        # into the fan-in and starts every factor ~20x too small.
+        for factor in (self.vision_factor, self.language_factor):
+            for r in range(rank):
+                nn.init.xavier_normal_(factor.data[r])
+        nn.init.xavier_normal_(self.fusion_weights)
+
+        self.classifier = nn.Sequential(
+            nn.BatchNorm1d(hidden_dim),
+            nn.GELU(),
+            nn.Dropout(p=dropout),
+            nn.Linear(hidden_dim, 256),
+            nn.BatchNorm1d(256),
+            nn.GELU(),
+            nn.Dropout(p=dropout),
+            nn.Linear(256, num_classes),
+        )
+
+    def forward(
+        self, vision_features: torch.Tensor, language_features: torch.Tensor
+    ) -> torch.Tensor:
+        actual_fusion_dim = vision_features.shape[1] + language_features.shape[1]
+        expected_fusion_dim = self.vision_dim + self.language_dim
+
+        if actual_fusion_dim != expected_fusion_dim:
+            raise ValueError(
+                f"Dimension Mismatch! Model expected input dim {expected_fusion_dim} "
+                f"({self.vision_dim} + {self.language_dim}), but received {actual_fusion_dim} "
+                f"({vision_features.shape[1]} + {language_features.shape[1]}). "
+                f"Please update 'vision_dim' and 'language_dim' in the config."
+            )
+
+        v = self.vision_norm(vision_features)
+        t = self.language_norm(language_features)
+
+        if self.training and self.modality_dropout > 0:
+            u = torch.rand(v.shape[0], 1, device=v.device)
+            half = self.modality_dropout / 2
+            v = v * (u >= half)                                  # drop vision
+            t = t * ((u < half) | (u >= self.modality_dropout))  # drop language
+
+        ones = v.new_ones(v.shape[0], 1)
+        v = torch.cat((v, ones), dim=1)                          # [B, d_v + 1]
+        t = torch.cat((t, ones), dim=1)                          # [B, d_t + 1]
+
+        fv = torch.einsum("bd,rdh->rbh", v, self.vision_factor)    # [R, B, H]
+        ft = torch.einsum("bd,rdh->rbh", t, self.language_factor)  # [R, B, H]
+        fused = torch.einsum("r,rbh->bh", self.fusion_weights[0], fv * ft) + self.fusion_bias
+
+        return self.classifier(fused)
+
+
+# Hyperparameters each head accepts from the config's [model] table. Anything
+# else in [model] (dims, num_classes, fusion) is not a head kwarg.
+HEAD_KWARGS = {
+    "mlp": (),
+    "gated": (),
+    "lmf": ("lmf_rank", "lmf_hidden", "modality_dropout"),
+}
+
+
+def head_kwargs_from_config(fusion_type: str, model_cfg: dict) -> dict:
+    """[model] lmf_rank/lmf_hidden/modality_dropout -> LowRankFusionHead kwargs."""
+    rename = {"lmf_rank": "rank", "lmf_hidden": "hidden_dim"}
+    return {rename.get(k, k): model_cfg[k]
+            for k in HEAD_KWARGS[fusion_type] if k in model_cfg}
+
+
 def build_fusion_head(
-    fusion_type: str, vision_dim: int, language_dim: int, num_classes: int
+    fusion_type: str, vision_dim: int, language_dim: int, num_classes: int, **kwargs
 ) -> nn.Module:
-    """Factory so train/eval/inference scripts can switch heads from one flag."""
+    """Factory so train/eval/inference scripts can switch heads from one flag.
+
+    kwargs go to the head (only 'lmf' takes any: rank, hidden_dim, modality_dropout).
+    """
     if fusion_type == "mlp":
-        return MaterialClassificationHead(vision_dim, language_dim, num_classes)
+        return MaterialClassificationHead(vision_dim, language_dim, num_classes, **kwargs)
     if fusion_type == "gated":
-        return GatedMaterialClassificationHead(vision_dim, language_dim, num_classes)
-    raise ValueError(f"Unknown fusion_type '{fusion_type}'. Expected 'mlp' or 'gated'.")
+        return GatedMaterialClassificationHead(vision_dim, language_dim, num_classes, **kwargs)
+    if fusion_type == "lmf":
+        return LowRankFusionHead(vision_dim, language_dim, num_classes, **kwargs)
+    raise ValueError(f"Unknown fusion_type '{fusion_type}'. Expected 'mlp', 'gated' or 'lmf'.")
 
 def detect_fusion_type(state_dict) -> str:
     """
     Infer which head produced a checkpoint, from its parameter names.
 
-    The two heads have disjoint top-level prefixes -- 'mlp.' for the original
-    concat+MLP, and 'vision_proj.'/'language_proj.'/'gate.'/'classifier.' for
-    the gated one -- so the checkpoint is self-describing.
+    The heads have disjoint top-level prefixes -- 'mlp.' for the original
+    concat+MLP, 'vision_proj.'/'language_proj.'/'gate.' for the gated one, and
+    'vision_factor'/'language_factor' for LMF -- so the checkpoint is
+    self-describing.
     """
     keys = list(state_dict.keys())
+    if "vision_factor" in keys:
+        return "lmf"
     if any(k.startswith("vision_proj.") or k.startswith("gate.") for k in keys):
         return "gated"
     if any(k.startswith("mlp.") for k in keys):
@@ -168,7 +305,7 @@ def load_fusion_head(ckpt_path, vision_dim, language_dim, num_classes,
     gated checkpoint and produced a wall of missing/unexpected keys. The
     checkpoint knows what it is, so ask it.
 
-    Pass fusion_type='mlp'/'gated' to force a choice; 'auto' (default) detects.
+    Pass fusion_type='mlp'/'gated'/'lmf' to force a choice; 'auto' (default) detects.
     """
     state = torch.load(ckpt_path, map_location=device, weights_only=True)
 
@@ -179,7 +316,13 @@ def load_fusion_head(ckpt_path, vision_dim, language_dim, num_classes,
             f"with the '{detected}' head. Drop the flag to autodetect."
         )
 
-    model = build_fusion_head(detected, vision_dim, language_dim, num_classes)
+    # LMF's rank and hidden size are read off the factor shapes, so a checkpoint
+    # loads without the config having to repeat them.
+    kwargs = {}
+    if detected == "lmf":
+        rank, _, hidden = state["vision_factor"].shape
+        kwargs = dict(rank=int(rank), hidden_dim=int(hidden))
+    model = build_fusion_head(detected, vision_dim, language_dim, num_classes, **kwargs)
     try:
         model.load_state_dict(state)
     except RuntimeError as e:
