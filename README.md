@@ -50,6 +50,35 @@ dimensions differ, so mixing them raises a dimension-mismatch error in the fusio
 | train | `train.py` (raw/original) or `train_latest_models.py` | `train_latest_models.py` |
 | config | `config/config_dinov2_clip.toml` (DMS), `config/fmd_config.toml` (FMD) | `config/config.toml` (DMS), `config/fmd_config_latest_models.toml` (FMD) |
 
+**One config per (dataset, encoders, fusion head, recipe).** Each config names its own
+checkpoint, TensorBoard dir and W&B run, so training one head can never overwrite
+another. The head is chosen by `[model] fusion` in the config.
+
+| dataset | encoders | head | recipe | config | checkpoint |
+|---|---|---|---|---|---|
+| DMS | DINOv2-CLIP | MLP (paper) | baseline | `config_dinov2_clip_mlp.toml` | `best_model_dms_dinov2_clip_mlp.pth` |
+| DMS | DINOv2-CLIP | gated | baseline | `config_dinov2_clip.toml` | `best_model_dinov2_clip.pth` |
+| DMS | DINOv3-SigLIP2 | MLP | baseline | `config_latest_models_mlp.toml` | `best_model_dms_latest_mlp.pth` |
+| DMS | DINOv3-SigLIP2 | gated | baseline | `config.toml` | `best_model_SigLIP_DINOv3.pth` |
+| DMS | DINOv3-SigLIP2 | LMF | baseline | `config_latest_models_lmf.toml` | `best_model_dms_latest_lmf.pth` |
+| DMS | DINOv3-SigLIP2 | gated | regularised | `config_latest_models_gated_reg.toml` | `best_model_dms_latest_gated_reg.pth` |
+| DMS | DINOv3-SigLIP2 | LMF | regularised | `config_latest_models_lmf_reg.toml` | `best_model_dms_latest_lmf_reg.pth` |
+| FMD | DINOv2-CLIP | MLP (paper) | baseline | `fmd_config_dinov2_clip_mlp.toml` | `best_model_fmd_dinov2_clip_mlp.pth` |
+| FMD | DINOv2-CLIP | gated | baseline | `fmd_config.toml` | `best_model_fmd.pth` |
+| FMD | DINOv3-SigLIP2 | MLP | baseline | `fmd_config_latest_models_mlp.toml` | `best_model_fmd_latest_mlp.pth` |
+| FMD | DINOv3-SigLIP2 | gated | baseline | `fmd_config_latest_models.toml` | `best_model_fmd_latest.pth` |
+| FMD | DINOv3-SigLIP2 | LMF | baseline | `fmd_config_latest_models_lmf.toml` | `best_model_fmd_latest_lmf.pth` |
+
+All configs of one encoder pair share one feature cache — the head does not change
+the cached features, so a new head never needs re-serialization.
+
+> [!NOTE]
+> The **original-paper DINOv2-CLIP + MLP** checkpoints (`best_model.pth`,
+> `best_model_v2.pth`, July–Aug 2026) were trained on a cache that no longer exists,
+> with no held-out split recorded, so they cannot be evaluated without train/test
+> leakage. The `*_dinov2_clip_mlp` configs retrain the same MLP head on the current
+> cache — use those for the paper baseline.
+
 > [!NOTE]
 > `transformers` was upgraded **4.49.0 → 5.16.1** (`pixi.toml` now says `>=4.57`)
 > because Qwen3-VL, DINOv3 and SigLIP2 do not exist in 4.49. `torch` was unaffected
@@ -156,17 +185,18 @@ To move a dataset to another server: `rsync -avz /path/to/dataset user@host:/pat
 ```bash
 tmux new -s Segmaterial_train
 
-# recommended: gated fusion + symmetric cross entropy (Apple DMS protocol)
-pixi run python train_latest_models.py --config config/config_dinov2_clip.toml
+# the head comes from the config's [model] fusion -- pick the config, not a flag
+pixi run python train_latest_models.py --config config/config.toml                     # gated
+pixi run python train_latest_models.py --config config/config_latest_models_mlp.toml   # concat+MLP
+pixi run python train_latest_models.py --config config/config_latest_models_lmf.toml   # LMF
 
-# original concat+MLP head and/or plain CE, for ablations
-pixi run python train_latest_models.py --config config/config_dinov2_clip.toml \
-    --fusion mlp --loss ce
+# plain CE instead of symmetric CE, for ablations
+pixi run python train_latest_models.py --config config/config.toml --loss ce
 ```
 
 | flag | options | default |
 |---|---|---|
-| `--fusion` | `gated` (cross-modal gating), `mlp` (original concat+MLP) | `gated` |
+| `--fusion` | `gated`, `mlp`, `lmf` — optional; must agree with the config's `[model] fusion` or the run stops (so a checkpoint can never hold the wrong head) | from config |
 | `--loss` | `sce` (symmetric CE + class weights), `weighted_ce`, `ce` | `sce` |
 | `--seed` | split / reproducibility seed | `42` |
 | `--resume` | continue an interrupted run | off |
@@ -202,6 +232,57 @@ train_ratio = 0.8
 val_ratio = 0.2
 ```
 
+### Fusion heads
+
+All three train on the same cached embeddings and are selected with `[model] fusion`.
+Every evaluation/inference script detects the head from the checkpoint itself.
+
+| `fusion` | head | params (DMS, DINOv3-SigLIP2) |
+|---|---|---|
+| `mlp` | concatenate both embeddings → 2-layer MLP (the original paper's head) | 1.07 M |
+| `gated` | Gated Multimodal Unit: per-dimension gate decides how much of each stream to keep | 1.99 M |
+| `lmf` | Low-rank Multimodal Fusion (Liu et al. 2018): low-rank factorisation of the vision ⊗ language outer product, so it models multiplicative cross-modal interactions | 1.92 M |
+
+LMF is sized to match the gated head, so comparing the two compares the fusion
+operator rather than model size. Its options, in `[model]`:
+
+```toml
+fusion = "lmf"
+lmf_rank = 4             # low-rank factors
+lmf_hidden = 256         # fused dimension
+modality_dropout = 0.0   # fraction of training samples with one stream zeroed (try 0.2)
+```
+
+### Regularisation, LR schedule, early stopping
+
+Optional `[training]` keys. Leaving them out reproduces the original recipe exactly.
+
+| key | meaning | default |
+|---|---|---|
+| `weight_decay` | AdamW weight decay | `1e-4` |
+| `lr_schedule` | `"constant"` or `"cosine"` (stepped per epoch over `epochs`) | `"constant"` |
+| `min_lr` | cosine floor | `0` |
+| `early_stopping_patience` | stop after N epochs without val-loss improvement; `0` = off | `0` |
+
+The `*_reg.toml` configs use `weight_decay = 1e-2`, cosine LR, `min_lr = 1e-6` and
+patience 8 (LMF also `modality_dropout = 0.2`). On DMS the baseline recipe overfits —
+validation loss bottoms out at epoch 13–15 and then rises while training accuracy
+keeps climbing — and the regularised recipe removes that, stopping at ~26 epochs:
+
+![training curves](./assests/training_curves_dms.png)
+
+It does **not** raise the evaluation numbers, because the best-val-loss checkpoint is
+already saved before overfitting sets in; the practical gain is half the training
+time. `--resume` restores the schedule and the early-stopping counter, and continues
+correctly even if `epochs` was increased in between.
+
+Plot any set of runs side by side (train vs val loss/accuracy, best epoch marked):
+```bash
+pixi run python utils/plot_training_curves.py --title DMS \
+    --runs gated=runs/dms_dinov3_siglip2 lmf=runs/dms_dinov3_siglip2_lmf \
+    --out results/training_curves/DMS.png
+```
+
 ---
 
 ## 3. Evaluate
@@ -210,19 +291,28 @@ val_ratio = 0.2
 pixi run python evaluate.py \
     --config config/fmd_config.toml \
     --cache_dir /scratch2/soumo_roy/SegObjectMaterial/fmd_cache_dir_grounded \
-    --dataset_name FMD \
-    --classes config/FMD_material_classes.json \
-    --fusion gated
+    --classes config/FMD_material_classes.json
 ```
 
-`--fusion` **must match the head the checkpoint was trained with**, or loading fails.
+The checkpoint is the one named by the config, and its head type is **read from the
+checkpoint** — no `--fusion` needed (`--fusion mlp|gated|lmf` only to assert it).
 
-Outputs to `--output_dir` (default `results/`):
+Outputs to `--output_dir` (default `results/`), named after the **config** so
+evaluating one head never overwrites another's results:
 * per-class accuracy / IoU table, with classes absent from the split marked `(absent)`
   rather than reported as a real 0.00
-* `<dataset>_confusion_matrix.png` — row-normalised heatmap showing which materials
-  get confused for which
-* `<dataset>_metrics.json`
+* `<dataset>_<config>_confusion_matrix.png` — row-normalised heatmap showing which
+  materials get confused for which
+* `<dataset>_<config>_metrics.json` — e.g. `DMS_config_latest_models_lmf_metrics.json`
+
+`--dataset_name` defaults to the config's dataset (DMS / FMD); `--output_name`
+overrides the file stem.
+
+Metric definitions (what the terminal prints):
+* per-class **Acc** = TP / (TP + FN); per-class **IoU** = TP / (TP + FP + FN)
+* **mAcc** = mean Acc over classes present in the eval split
+* **mIoU** = mean IoU over classes present **or predicted** — a class absent from the
+  split that the model still predicts counts as IoU 0
 
 ```
 ==================================================
@@ -236,6 +326,50 @@ Formatted Output (mIoU|mAcc): 0.97|0.98
 `--split_mode` selects how the eval set is chosen: `auto` (default — prefer the
 checkpoint's split manifest), `stratified_group`, or `random` (reproduces the raw
 `train.py` split, for checkpoints trained by it).
+
+### Results
+
+All heads on each dataset are scored on the **same held-out images** (the split files
+are identical): DMS 8,262 images → 186,231 object samples, FMD 200 images.
+
+| dataset | encoders | head | recipe | mIoU | mAcc | overall acc |
+|---|---|---|---|---|---|---|
+| DMS | DINOv2-CLIP | MLP (paper) | baseline | **0.4744** | **0.6672** | 74.9% |
+| DMS | DINOv2-CLIP | gated | baseline | 0.4543 | 0.6373 | 74.7% |
+| DMS | DINOv3-SigLIP2 | MLP | baseline | 0.4592 | 0.6453 | 75.3% |
+| DMS | DINOv3-SigLIP2 | gated | baseline | 0.4630 | 0.6386 | **76.0%** |
+| DMS | DINOv3-SigLIP2 | LMF | baseline | 0.4407 | 0.6181 | 74.9% |
+| DMS | DINOv3-SigLIP2 | gated | regularised | 0.4606 | 0.6403 | 75.9% |
+| DMS | DINOv3-SigLIP2 | LMF | regularised | 0.4453 | 0.6135 | 74.6% |
+| FMD | DINOv2-CLIP | MLP (paper) | baseline | 0.9612 | 0.9802 | 98.0% |
+| FMD | DINOv2-CLIP | gated | baseline | 0.9234 | 0.9599 | 96.0% |
+| FMD | DINOv3-SigLIP2 | MLP | baseline | 0.9519 | 0.9747 | 97.5% |
+| FMD | DINOv3-SigLIP2 | gated | baseline | 0.9707 | 0.9850 | 98.5% |
+| FMD | DINOv3-SigLIP2 | LMF | baseline | **0.9805** | **0.9900** | **99.0%** |
+
+How to read it:
+* **Every row is one training run** (no repeated seeds yet). The gated head trained
+  with the two recipes differs by 0.24 mIoU points, so treat gaps under ~0.5 points
+  as noise until seeds are repeated.
+* **FMD is saturated**: one image is 0.5% accuracy, and the whole FMD spread is a
+  handful of images (DINOv2-CLIP MLP vs DINOv3-SigLIP2 MLP is 196 vs 195 correct of 200).
+* **DMS mIoU/mAcc are dominated by rare classes.** The DINOv2-CLIP MLP's lead comes
+  entirely from 14 classes with < 100 test samples (0.3% of the data); on the
+  classes that make up 99.7% of samples DINOv3-SigLIP2 is equal or slightly better,
+  hence its higher overall accuracy. One test sample of *Pearl* alone is ~63% of the
+  MLP-vs-MLP mIoU gap.
+* **LMF is consistently 1.5–2.2 mIoU points behind** the gated and MLP heads on DMS
+  under both recipes: multiplicative fusion does not help on these frozen embeddings.
+
+Collect every `*_metrics.json` into one spreadsheet — Summary, per-class sheets for
+DMS and FMD, and Notes; the summary cells are formulas over the per-class sheets and
+reproduce the terminal numbers exactly:
+```bash
+python3 utils/export_eval_table.py      # reads results/eval_table/<DATASET>__<run>_metrics.json
+# -> results/eval_table/eval_results.xlsx  (+ summary.csv, DMS_per_class.csv, FMD_per_class.csv)
+```
+Evaluate into that folder with `--output_dir results/eval_table --output_name DMS__dinov3_siglip2_lmf`
+(the run names are listed at the top of `utils/export_eval_table.py`).
 
 ---
 
@@ -290,7 +424,7 @@ independently, so one object seen from 13 views can come out **multi-coloured**.
 | `--min_mask_area` | ignore views with fewer visible pixels than this | `200` |
 | `--confidence_threshold` | below this, an object is painted **grey `unknown`** instead of guessing | `0.35` |
 | `--voxel_size` | optional downsample in metres (`0` disables) | `0` |
-| `--fusion` | must match the checkpoint's head | `mlp` |
+| `--fusion` | head type; `auto` reads it from the checkpoint | `auto` |
 
 Writes `<scene>_multiview_material_pcd.ply` plus a legend JSON that also contains a
 **per-instance report** (fused material, confidence, views available/fused) — useful
@@ -351,6 +485,10 @@ extraction and classification so the two cannot drift apart.
 | `--part_source` | 2D only: `fixed` = `--concepts` for every object; **`vlm` = Qwen3-VL names each object's own parts** (see below) | `fixed` |
 | `--part_crop` | 2D only: `mask` = object crop, background greyed out; `bbox` = plain padded box | `mask` |
 | `--max_vlm_parts` | 2D only: cap on parts Qwen3-VL may name per object | `5` |
+| `--fill_rest` | 2D only: also classify each object's area outside its parts, so every object pixel gets a material; adds `<stem>_full.png` | off |
+| `--save_masks` | 2D only: write `<stem>_masks.npz` (object + part masks, labels, colours) | off |
+| `--masks` | 3D only: back-project a saved `_masks.npz` instead of running any model (CPU, matches the 2D figure 1:1) | — |
+| `--image`, `--roi`, `--upscale` | 2D only: run on any photo — see [section 7](#7-custom-dataset-collection-and-annotation) | — |
 
 ### Inference pipeline
 
@@ -520,6 +658,213 @@ cache already built; minutes to train) instead of FMD's 10 Flickr classes.
 > `facebook/sam3` is a **gated** HuggingFace repo: request access on its model page with
 > your HF account first. SAM 2 (`facebook/sam2.1-hiera-large`) is open if you need a
 > fallback, but it has no text-promptable concept segmentation.
+
+---
+
+## 7. Custom dataset collection and annotation
+
+The pipeline is not tied to GraspClutter6D: SAM 3 finds the objects, so any photo
+works. This section covers capturing your own scenes, running the pipeline on them,
+and correcting the predictions in **CVAT** so they become ground truth.
+
+```
+capture (RGB or RGB-D)  ->  part_material_image.py  ->  export_annotations.py  ->  CVAT
+                                                                                    |
+point cloud  <-  part_material_pointcloud.py --masks  <-  import_annotations.py  <--+
+                                                          (+ accuracy report)
+```
+
+### 7.1 Capturing scenes
+
+* **Frame the workspace.** Objects should fill the image. In a wide shot the tray is
+  ~10 % of the frame and small items (a battery, a pen) fall under SAM 3's minimum
+  area. Either shoot closer or crop with `--roi` (below).
+* **Top-down or ~45°, diffuse light.** Specular glare on a glossy tray or a metal
+  spoon is read as surface texture by the material classifier.
+* **Keep objects apart where you can.** Touching objects of the same colour can merge
+  into one SAM 3 mask.
+* **Want a point cloud? Capture RGB-D, not just RGB.** Back-projection needs metric
+  depth registered to the colour image plus the camera intrinsics (e.g. a RealSense
+  with depth aligned to colour). A phone photo gives 2D results only.
+
+### 7.2 Running the pipeline on a photo (2D)
+
+```bash
+pixi run python utils/part_material_image.py --image demo/image.png \
+    --roi 500 290 960 660 --upscale 3 \
+    --object_source sam3 --part_source vlm --part_crop mask --label_objects \
+    --object_alpha 0.65 --part_alpha 0.90 --fill_rest --save_masks \
+    --output_dir results/partmaterial_demo_tray
+```
+
+| flag | meaning |
+|---|---|
+| `--image` | any RGB photo; replaces `--scene`/`--frame_id`. Requires `--object_source sam3` (there are no GT masks) |
+| `--roi X0 Y0 X1 Y1` | crop to this pixel box first (e.g. the tray), so the table and room are not segmented |
+| `--upscale` | resize the crop, so small objects clear SAM 3's 2000 px minimum and part crops are readable |
+
+![tray example](./assests/part_material_tray_example.png)
+
+A phone photo of a tray (`demo/image.png`), cropped to the tray and upscaled 3×. SAM 3
+found **all 12 objects**; with `--fill_rest` every object pixel carries a material.
+Object-level material was right for ~9 of 12 — spoon `metal 0.99`, both cups
+`plastic`, eraser `plastic 1.00`, screwdriver `plastic 0.89`, battery `metal`, and the
+pliers split correctly into plastic handles and metal jaws. Wrong: the tape roll
+(`metal`), the white bottle (`fabric`), the pen (`metal`); small parts such as mug rims
+are weaker still. Real household objects of genuinely different materials work much
+better than the GraspClutter6D cartons.
+
+### 7.3 Scenes with depth (3D)
+
+Lay a capture out like a GraspClutter6D scene and use the normal `--scene` path, so
+both scripts find RGB, depth and camera:
+
+```
+<data_root>/<scene>/
+    rgb/000001.png          colour image
+    depth/000001.png        16-bit depth, aligned to rgb
+    scene_camera.json       {"1": {"cam_K": [fx,0,cx, 0,fy,cy, 0,0,1],
+                                   "depth_scale": 1.0,
+                                   "cam_R_w2c": [1,0,0, 0,1,0, 0,0,1],
+                                   "cam_t_w2c": [0,0,0]}}
+```
+
+* `depth_scale`: metres = `png × depth_scale / 1000`, so a millimetre PNG uses `1.0`.
+* `cam_R_w2c` / `cam_t_w2c` are used **as camera-to-world** (the GraspClutter6D
+  convention, `t` in mm). For a single camera, identity / zero puts the cloud in the
+  camera frame.
+
+```bash
+pixi run python utils/part_material_image.py --data_root <data_root> --scene <scene> \
+    --frame_id 000001 --object_source sam3 --part_source vlm --label_objects \
+    --fill_rest --save_masks --output_dir results/<scene>
+pixi run python utils/part_material_pointcloud.py --data_root <data_root> --scene <scene> \
+    --frame_id 000001 --masks results/<scene>/<scene>_000001_part_material_masks.npz \
+    --output_dir results/<scene>
+```
+
+An `--image` run has no depth, so its `_masks.npz` cannot be back-projected.
+
+### 7.4 Correcting predictions in CVAT
+
+`--save_masks` output can be exported to **COCO 1.0** for CVAT, fixed by hand, and
+imported back.
+
+**Export**
+
+```bash
+pixi run python utils/export_annotations.py \
+    --masks results/partmaterial_vlm_3d/000000_000001_part_material_masks.npz \
+    --out_dir results/cvat/000000_000001
+```
+
+| file | use |
+|---|---|
+| `cvat_labels.json` | the label set — paste into CVAT's label constructor (**Raw** tab) |
+| `images/<name>.png` | the exact image the masks were computed on (crop/upscale included) |
+| `annotations/instances_default.json` | the predictions, COCO 1.0 |
+| `export_manifest.json` | original predictions by `uid`; `import_annotations.py` compares against it |
+
+How predictions map onto CVAT:
+
+* **label = material** (the 10 FMD classes), so fixing a material is one dropdown.
+* **attributes**: `kind` (object/part), `object_id`, `object_name` (the VLM's name —
+  fix "megaphone" → "jug" here), `part_name`, `confidence_pct` (filter on it to review
+  uncertain shapes first), `reviewed` (checkbox), and `uid`.
+* **`uid` is the match key — do not edit it.** CVAT renumbers annotation ids on export.
+* **one shape per object, one per part; no "rest" shapes.** Rest = object minus its
+  parts, recomputed on import, so relabelling an object relabels its rest.
+* **polygons**, except masks with real holes (tape roll, mug rims), which come in as
+  brush masks so a polygon cannot fill the hole. Polygons are traced on pixel corners;
+  the round trip changes mask area by only −0.11 %.
+
+**In CVAT** (app.cvat.ai — note this uploads the image to CVAT's cloud — or self-hosted
+via `docker compose up -d` from the [CVAT repo](https://github.com/cvat-ai/cvat); do not
+host it on the shared server):
+
+1. **Tasks → + → Create a new task.** Under **Labels → Raw**, paste all of
+   `cvat_labels.json` → **Done**. Do this **before** uploading annotations, or the
+   attributes are dropped.
+2. **Select files**: `images/<name>.png` → **Submit & Open**.
+3. **Actions → Upload annotations → COCO 1.0** → `annotations/instances_default.json`.
+4. **Check**: open the job, click any shape — `uid` must be filled (`o3`, `p1_2`, …).
+5. **Correct**: change labels in the sidebar; drag polygon points or use the brush;
+   redraw with **AI Tools → Interactors → Segment Anything**; for a missed part draw it,
+   set `kind = part` and `part_name`, leave `uid` empty (it attaches to the object it
+   overlaps most); tick `reviewed`. Save with Ctrl+S.
+6. **Actions → Export task dataset → COCO 1.0** (untick "Save images").
+
+**Import**
+
+```bash
+pixi run python utils/import_annotations.py --coco <cvat_export>/annotations/instances_default.json \
+    --export_dir results/cvat/000000_000001 --out results/cvat/000000_000001/corrected
+CUDA_VISIBLE_DEVICES="" pixi run python utils/part_material_pointcloud.py --scene 000000 \
+    --masks results/cvat/000000_000001/corrected_masks.npz --output_dir results/cvat/000000_000001
+```
+
+* `corrected_masks.npz` — same schema as `--save_masks`, so the point cloud now carries
+  the corrected labels.
+* `corrected_review.json` — the **prediction scored against your corrections**: material
+  accuracy for objects and parts (and for `reviewed` shapes only), the confusion pairs
+  (`water -> paper`, …), object names changed, masks edited, shapes deleted and added.
+  This is the honest accuracy number for the classifier on your own data.
+
+Ready-made exports: `results/cvat/000000_000001_cvat.zip` (scene 000000) and
+`results/cvat/demo_tray_cvat.zip` (the tray), each holding the image, annotations and
+labels.
+
+> [!WARNING]
+> Material labels change between identical runs: the language stream's Qwen3-VL caption
+> step (`src/language_stream_latest_models.py`) samples at temperature 0.7. Masks and
+> part names are reproducible; materials at 0.2–0.4 confidence are not. Correct one
+> saved run rather than comparing two.
+
+---
+
+## 8. Trained heads on the Hugging Face Hub
+
+All 12 trained heads are published at
+**[huggingface.co/s0um0r0y/SegObjectMaterial](https://huggingface.co/s0um0r0y/SegObjectMaterial)**
+(currently private). One folder per head, named by what it is —
+`DMS/dinov3_siglip2_lmf`, `FMD/dinov2_clip_mlp`, `DMS/dinov3_siglip2_gated_reg`, …:
+
+| file | contents |
+|---|---|
+| `model.safetensors`, `model.pth` | weights (`.pth` for `load_fusion_head`) |
+| `head.json` | head type, dims, class names, encoders, training recipe, sha256, git commit |
+| `config.toml` | training config (server paths redacted) |
+| `split.json` | the held-out source images it was evaluated on |
+| `metrics.json` | `evaluate.py` output |
+| `README.md` | model card |
+
+Only the **head** is published; features must come from the same frozen encoders,
+captioner and prompts as training.
+
+Load one:
+```python
+from utils.hub import load_head_from_hub
+head, info = load_head_from_hub("s0um0r0y/SegObjectMaterial", "DMS/dinov3_siglip2_lmf")
+logits = head(vision_features, language_features)    # sha256 is checked on download
+```
+
+Publish new or retrained heads (dry run unless `--push`; new repos are private
+unless `--public`; an existing repo's license and other files are kept):
+```bash
+pixi run python utils/hub.py push --repo_id s0um0r0y/SegObjectMaterial \
+    --config config/config_latest_models_lmf.toml            # stage + verify only
+pixi run python utils/hub.py push --repo_id s0um0r0y/SegObjectMaterial \
+    --config config/config_latest_models_lmf.toml --push     # upload
+```
+
+Each head is verified before upload (both weight files must reproduce the checkpoint's
+outputs exactly; a config whose `fusion` disagrees with its checkpoint is refused).
+
+> [!WARNING]
+> The `ennovatex` account is shared, so the Hub token cached in `HF_HOME` may not be
+> yours. `--push` prints the account it authenticates as and refuses a repo outside
+> that account's namespaces — check it, or `pixi run hf auth login` with your own
+> token first.
 
 ---
 

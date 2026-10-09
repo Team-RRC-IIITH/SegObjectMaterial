@@ -1,0 +1,76 @@
+name: CI
+
+# What this checks, on GitHub's CPU-only runners (no GPU, no datasets, no
+# feature caches, no model weights -- all tests build synthetic inputs):
+#   lint   syntax errors and undefined names (ruff, error rules only)
+#   tests  fusion heads, metric maths, the leakage-free split, every config,
+#          the CVAT export/import round trip, the results spreadsheet
+#   smoke  the real train_latest_models.py + evaluate.py, end to end, for
+#          every fusion head, on a synthetic feature cache
+# Model training, feature serialization and VLM/SAM 3 inference need the lab
+# GPU and multi-GB weights; they are deliberately NOT run here.
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CUDA_VISIBLE_DEVICES: ""
+  WANDB_MODE: disabled
+  HF_HUB_OFFLINE: "1"
+  MPLBACKEND: Agg
+  PYTHONUNBUFFERED: "1"
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+      - run: pip install "ruff==0.6.9"
+      - name: ruff (errors only, see ruff.toml)
+        run: ruff check --output-format=github .
+      - name: every file compiles
+        run: python -m compileall -q -x '/(\.pixi|scratchpad|wandb|runs)/' .
+
+  tests:
+    needs: lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+          cache: pip
+          cache-dependency-path: requirements-ci.txt
+      - run: pip install -r requirements-ci.txt
+      - name: unit tests
+        run: python -m pytest -m "not slow" -q
+
+  smoke:
+    needs: tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+          cache: pip
+          cache-dependency-path: requirements-ci.txt
+      - run: pip install -r requirements-ci.txt
+      - name: train + evaluate end to end (synthetic cache, CPU)
+        run: python -m pytest -m slow -q

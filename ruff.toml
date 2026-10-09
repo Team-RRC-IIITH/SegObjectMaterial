@@ -1,0 +1,12 @@
+# CI lint: only errors that break code, not style. The codebase predates any
+# linter, so style rules would fail on day one and teach everyone to ignore CI.
+#   E9   syntax / IO errors
+#   F63  invalid comparisons (e.g. `is` with a literal)
+#   F7   misplaced break/continue/return/yield
+#   F82  undefined names
+target-version = "py310"
+extend-exclude = ["scratchpad", ".pixi", "results", "runs", "wandb", "checkpoints",
+                  "weights", "masks", "*_cache_dir*", "tensor_cache_dir*"]
+
+[lint]
+select = ["E9", "F63", "F7", "F82"]

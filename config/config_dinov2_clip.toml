@@ -30,6 +30,10 @@ max_instances_per_class = 0     # 0 = keep all; set e.g. 3 to cap the long tail
 
 
 [model]
+# fusion head, read by train_latest_models.py. This config always trained "gated"
+# (the default when the key was absent) -- best_model_dinov2_clip.pth / best_model_fmd.pth
+# are gated heads. config_dinov2_clip_mlp.toml / fmd_config_dinov2_clip_mlp.toml hold the MLP.
+fusion = "gated"
 vision_dim = 768      # DINOv2 ViT-B/14 CLS token
 language_dim = 768    # CLIP ViT-L/14 text pooler_output
 num_classes = 57

@@ -237,7 +237,7 @@ def main():
     parser.add_argument("--config", type=str, default="config/fmd_config.toml")
     parser.add_argument("--ckpt", type=str, required=True)
     parser.add_argument("--classes", type=str, required=True)
-    parser.add_argument("--fusion", type=str, default="auto", choices=["auto", "mlp", "gated"],
+    parser.add_argument("--fusion", type=str, default="auto", choices=["auto", "mlp", "gated", "lmf"],
                         help="Head type. Default autodetects it from the checkpoint.")
 
     parser.add_argument("--max_views_per_instance", type=int, default=5,

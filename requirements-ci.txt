@@ -1,0 +1,19 @@
+# CI-only dependencies: a CPU build of the pixi environment's packages, at the
+# versions it pins. CI runners have no GPU, and pytorch-cuda alone is several GB.
+# Not used on the lab server -- that runs from pixi.toml.
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch==2.5.1
+torchvision==0.20.1
+transformers==5.16.1
+numpy<2
+scikit-learn==1.7.2
+tomli>=2.4.1,<3
+tqdm
+tensorboard>=2.20.0,<3
+wandb==0.28.0
+matplotlib
+seaborn==0.13.2
+pillow
+opencv-python-headless>=4.11.0.86,<5
+pycocotools
+pytest

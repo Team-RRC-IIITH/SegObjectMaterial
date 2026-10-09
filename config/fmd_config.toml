@@ -14,6 +14,10 @@ mask_dir = "/scratch2/FMD/mask"
 tensor_cache_dir = "/scratch2/soumo_roy/SegObjectMaterial/fmd_cache_dir_grounded"
 
 [model]
+# fusion head, read by train_latest_models.py. This config always trained "gated"
+# (the default when the key was absent) -- best_model_dinov2_clip.pth / best_model_fmd.pth
+# are gated heads. config_dinov2_clip_mlp.toml / fmd_config_dinov2_clip_mlp.toml hold the MLP.
+fusion = "gated"
 vision_dim = 768
 language_dim = 768
 num_classes = 10

@@ -338,10 +338,14 @@ class SerializedTensorDataset(Dataset):
             # Standardize label tensor to match object count N
             if not isinstance(label, torch.Tensor):
                 label = torch.tensor([label] * vis_emb.size(0))
-            elif label.dim() == 0:
-                label = label.unsqueeze(0)
-            elif label.size(0) != vis_emb.size(0):
-                label = label.expand(vis_emb.size(0))
+            else:
+                if label.dim() == 0:
+                    label = label.unsqueeze(0)
+                # A single label for a multi-object file applies to every object.
+                # (Was an `elif`, so a scalar label with N > 1 objects stayed size 1
+                # and indexing object 1 raised IndexError.)
+                if label.size(0) != vis_emb.size(0):
+                    label = label.expand(vis_emb.size(0))
             
             # Unroll multi-object frames into individual 1D samples
             num_objects = vis_emb.size(0)
