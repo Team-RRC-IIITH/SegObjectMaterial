@@ -1,0 +1,52 @@
+# DINOv2-CLIP + concat-MLP head: the ORIGINAL-PAPER fusion, retrained on the
+# current grounded cache. The old MLP checkpoints (best_model.pth / _v2) were
+# trained on a cache that no longer exists, with no held-out split recorded, so
+# they cannot be evaluated fairly. Same cache as fmd_config.toml;
+# own checkpoint, TensorBoard dir and W&B run, so nothing is overwritten.
+# Baseline recipe (wd 1e-4, constant LR, 50 epochs) to match the other baseline rows.
+
+# FMD (Flickr Material Database) -- BASE pipeline: DINOv2 ViT-B/14 (768) + CLIP text (768)
+#
+# Pair this with:
+#   run_serialization_FMD.py  ->  train.py / train_latest_models.py --config this file
+#
+# FMD is one object per image, so no connected-component splitting applies here.
+
+[data]
+dataset_type = "FMD"
+image_dir = "/scratch2/FMD/image"
+mask_dir = "/scratch2/FMD/mask"
+# Fresh directory: features are now object-grounded (bbox-cropped vision,
+# bbox-prompted captions), so the old fmd_cache_dir/ contents are stale.
+tensor_cache_dir = "/scratch2/soumo_roy/SegObjectMaterial/fmd_cache_dir_grounded"
+
+[model]
+# fusion head: read by train_latest_models.py. Without this key it defaults to
+# "gated" -- which is how best_model_dinov2_clip.pth / best_model_fmd.pth were trained.
+fusion = "mlp"
+vision_dim = 768
+language_dim = 768
+num_classes = 10
+
+[training]
+batch_size = 8
+
+# Batch size for the OFFLINE SERIALIZATION pass, which is a completely different
+# memory regime from training: it pushes full-resolution images through the 7B
+# VLM, whereas [training].batch_size only moves cached 768-d vectors through a
+# small MLP. Measured on the 23.6 GiB 4090 -- static weights 16.2 GiB, so only
+# ~7.4 GiB is left: batch 8 peaks at 17.7 GiB, 16 at 19.2 GiB, and 32 OOMs.
+# 8 leaves headroom for a labmate's job to coexist; raise to 16 on a free card.
+serialization_batch_size = 8
+learning_rate = 5e-5
+epochs = 50
+train_ratio = 0.8  # 80% for training
+val_ratio = 0.2    # 20% for validation
+tensorboard_log_dir = "/scratch2/soumo_roy/SegObjectMaterial/runs/fmd_dinov2_clip_mlp"
+
+[inference]
+checkpoint_path = "/scratch2/soumo_roy/SegObjectMaterial/checkpoints/best_model_fmd_dinov2_clip_mlp.pth"
+
+[logging]
+wandb_project = "material-classification"
+wandb_run_name = "fmd-dinov2-clip-mlp"
