@@ -758,6 +758,11 @@ pixi run python utils/export_annotations.py \
     --out_dir results/cvat/000000_000001
 ```
 
+> [!TIP]
+> SAM 3 mask edges are jagged, and CVAT shows every zig-zag as a polygon point to drag.
+> Smooth them first ([7.5](#75-smoothing-mask-boundaries-fastsmoothsam)) and export the
+> `_smoothed_masks.npz` instead: same command, smooth polygons with ~3× fewer points.
+
 | file | use |
 |---|---|
 | `cvat_labels.json` | the label set — paste into CVAT's label constructor (**Raw** tab) |
@@ -810,15 +815,83 @@ CUDA_VISIBLE_DEVICES="" pixi run python utils/part_material_pointcloud.py --scen
   (`water -> paper`, …), object names changed, masks edited, shapes deleted and added.
   This is the honest accuracy number for the classifier on your own data.
 
-Ready-made exports: `results/cvat/000000_000001_cvat.zip` (scene 000000) and
-`results/cvat/demo_tray_cvat.zip` (the tray), each holding the image, annotations and
-labels.
+Ready-made exports: `results/cvat/000000_000001_cvat.zip` (scene 000000),
+`results/cvat/000000_000001_smoothed_cvat.zip` (scene 000000, boundaries smoothed —
+see 7.5) and `results/cvat/demo_tray_cvat.zip` (the tray), each holding the image,
+annotations and labels.
 
 > [!WARNING]
 > Material labels change between identical runs: the language stream's Qwen3-VL caption
 > step (`src/language_stream_latest_models.py`) samples at temperature 0.7. Masks and
 > part names are reproducible; materials at 0.2–0.4 confidence are not. Correct one
 > saved run rather than comparing two.
+
+### 7.5 Smoothing mask boundaries (FastSmoothSAM)
+
+SAM 3 masks have jagged, staircase edges; ground-truth masks are smooth. `utils/smooth_masks.py`
+implements the **Four-Stage-Edge-Curve-Fitting Method** of FastSmoothSAM
+([Xu et al., arXiv:2507.15008](https://arxiv.org/abs/2507.15008), Sec. 4.2, Alg. 1–4) as a
+post-processing step on any `--save_masks` output — about 18 ms per mask on CPU, no GPU.
+
+```bash
+pixi run python utils/smooth_masks.py \
+    --masks results/partmaterial_vlm_3d/000000_000001_part_material_masks.npz
+# -> results/smoothing/000000_000001/000000_000001_part_material_smoothed_masks.npz (+ figures, metrics.json)
+
+pixi run python utils/export_annotations.py \
+    --masks results/smoothing/000000_000001/000000_000001_part_material_smoothed_masks.npz \
+    --out_dir results/cvat/000000_000001_smoothed
+```
+
+![smoothing before / after](./assests/smoothing_before_after.png)
+
+The four stages, per contour (outer boundaries and holes alike):
+
+| stage | what it does |
+|---|---|
+| 1. coarse fit | closed **cubic** B-spline, least squares on the ordered contour (Alg. 1) |
+| 2. dilated-edge Canny | Canny edges of the image inside a band around that curve |
+| 3. adaptive sampling | dense samples where the curve bends (Alg. 2); each sample pulled to nearby Canny edges, and flat stretches thinned out (Alg. 3) |
+| 4. fine fit | closed **quadratic** B-spline through the adaptive samples |
+
+![the four stages](./assests/smoothing_stages.png)
+
+Scene 000000, 16 objects, against GraspClutter6D's ground-truth visible masks (the paper's
+own smoothness metrics are mean curvature and curvature variance):
+
+| | mean curvature | curvature variance | IoU vs GT | boundary F (2 px) | CVAT points / shape |
+|---|---|---|---|---|---|
+| SAM 3 | 0.0836 | 0.0068 | 0.9230 | 0.662 | 173 |
+| **smoothed** (default) | **0.0588** | **0.0045** | **0.9226** | 0.651 | **54** |
+| smoothed, `--no_preserve_area` (as in the paper) | 0.0594 | 0.0048 | 0.9191 | 0.641 | 54 |
+| ground truth | 0.0595 | 0.0047 | — | — | — |
+
+Boundaries become as smooth as the ground truth's at unchanged accuracy. Smoothing does
+not fix **shape** errors — where SAM 3 missed part of an object, that still needs a
+manual edit in CVAT.
+
+What differs from the paper:
+
+* **Parameters are this implementation's choices.** The paper publishes none, and its code
+  release does not include the smoothing: Canny σ `--sigma 2`, band `--band 6` px,
+  curvature threshold `--theta 0.06` /px, search radius `--radius 5` px, one control point
+  per `--coarse_spacing 14` px of contour.
+* **Canny** is OpenCV (Gaussian σ, then `cv2.Canny`) rather than scikit-image, which is not
+  in this environment.
+* **Area preservation** (on by default, not in the paper): least-squares B-splines cut
+  corners and shrink masks ~2.4%, costing 0.4 IoU points. A final offset along the curve
+  normal restores the original area without bringing the jaggedness back.
+  `--no_preserve_area` gives the paper's exact behaviour.
+* Contours are traced on **pixel corners** and masks rasterised with **pycocotools**, the
+  rasteriser CVAT's COCO import uses — so the saved mask and the polygon CVAT shows are the
+  same shape (agreement IoU ≥ 0.996).
+
+The smoothed `.npz` keeps the `--save_masks` schema (rest regions recomputed from the
+smoothed object and part masks), so `part_material_pointcloud.py --masks`,
+`export_annotations.py` and the teaser scripts accept it unchanged. It also stores the
+fitted curves; `export_annotations.py` exports those **directly as sub-pixel polygons**
+when present, instead of re-tracing the rasterised mask, which would hand CVAT a pixel
+staircase again.
 
 ---
 
@@ -865,6 +938,107 @@ outputs exactly; a config whose `fusion` disagrees with its checkpoint is refuse
 > yours. `--push` prints the account it authenticates as and refuses a repo outside
 > that account's namespaces — check it, or `pixi run hf auth login` with your own
 > token first.
+
+---
+
+## 9. Grasping on top of part + material labels
+
+### 9.1 Labelled point cloud (hand-off format)
+
+The `.ply` from `part_material_pointcloud.py` colours points by material only, so a
+consumer cannot tell which object or part a point belongs to. This writes the same points
+— same order, verified identical to the `.ply` — with integer labels, plus the frame's
+RGB, depth and camera, so a results folder is self-contained:
+
+```bash
+pixi run python utils/export_labeled_points.py \
+    --masks results/partmaterial_vlm_3d/000000_000001_part_material_masks.npz \
+    --ply   results/partmaterial_vlm_3d/000000_000001_part_material.ply
+# -> <stem>_points.npz: xyz, rgb, material_rgb, object_id, region_id, material_id, meta
+#    inputs/: rgb.png, depth.png, camera.json
+```
+
+Coordinates are **metres in GraspClutter6D's world frame (+z up)**. Its camera pose
+`cam_R_w2c` / `cam_t_w2c` is used **as camera-to-world** despite the name; the ready-made
+4×4 is in `meta["camera"]["cam_to_world"]`. `results/partmaterial_vlm_3d/` (zipped as
+`results/partmaterial_vlm_3d.zip`) is a complete example with its own README for whoever
+builds grasping on it.
+
+### 9.2 Material-aware antipodal grasps (demo)
+
+`utils/grasp_antipodal.py` plans parallel-jaw grasps on a GraspClutter6D scene, with the
+**friction at each contact taken from the predicted material** — slippery materials get
+narrower friction cones:
+
+1. fuse each object's cloud from 26 calibrated views (camera slots 1 and 0, the
+   best-registered) — one view never sees the far side a two-finger grasp needs;
+2. normals by PCA over neighbours, oriented toward the camera that saw each point;
+3. **antipodal sampling**: from a seed contact, find the opposite surface along the inward
+   normal within the gripper's opening;
+4. **force closure** for two frictional contacts (Nguyen 1988): the grasp axis must lie in
+   both friction cones, `angle(axis, inward normal_i) <= atan(mu_i)`, with `mu_i` from the
+   material at that contact (part material if the contact lands on a predicted part,
+   else the object's body material);
+5. collision check of a Franka-sized gripper (8 cm opening) against the whole scene, over
+   approach directions and finger insertion depths.
+
+```bash
+pixi run python utils/grasp_antipodal.py --scene 000000                   # material-aware
+pixi run python utils/grasp_antipodal.py --scene 000000 --uniform_mu 0.5  # material-blind baseline
+# -> results/grasps/000000/grasps_2d.png, grasps_3d.png, grasps.json, grasps.ply
+```
+
+Friction coefficients (`FRICTION` in the script) are coarse literature-order values —
+glass 0.3, metal 0.35, plastic 0.4, paper 0.45, wood/stone 0.5, fabric/leather 0.6.
+On scene 000000 the material model changes which grasps pass force closure:
+
+| object (predicted material) | force-closure pairs, one μ = 0.5 | with per-material μ |
+|---|---|---|
+| inhaler (glass, μ 0.30) | 89 | 53 |
+| cup lid (mis-predicted water, μ 0.20) | 182 | 56 |
+| can (plastic / metal) | 53 | 42 |
+| knife (fabric, μ 0.60) | 6 | 10 |
+
+So material errors propagate into grasping — the cup lid loses most of its grasps for being
+called `water`. With the 8 cm gripper and the full collision check, 4 of the 16 objects
+get an executable grasp; the rest are wider than the gripper (flat boxes, pitchers) or
+boxed in by neighbours. Limits: two point contacts with Coulomb friction (no wrench-space
+quality or gravity), a static collision check (the approach path is not swept), and
+CPU-only, ~35 s per scene.
+
+### 9.3 Teaser figures
+
+Two figures rendered from the **same virtual camera and crop**, so they line up pixel for
+pixel: antipodal force-closure grasps (left), and the part + material point cloud (right;
+parts in full colour, object bodies lighter, bin in grey).
+
+<table><tr>
+<td><img src="./assests/teaser_grasps.png" width="420"></td>
+<td><img src="./assests/teaser_materials.png" width="420"></td>
+</tr></table>
+
+```bash
+CAM="--width 1600 --height 1600 --dist 0.95 --elev 62 --autocrop"
+pixi run python utils/grasp_teaser.py --scene 000000 --tag _small $CAM \
+    --per_object 3 --max_tilt 30 --line_width 12 --max_grasp_width 0.11
+pixi run python utils/material_teaser.py --scene 000000 --tag _small $CAM
+# -> results/grasps/000000/teaser_small{,_single,_by_object}.png,
+#    material_teaser_small{,_with_legend,_legend}.png
+```
+
+* The real cameras are all within ~24° of vertical, where a top-down gripper collapses to
+  two dots, so the fused RGB cloud is re-rendered from a virtual oblique camera
+  (z-buffered point splatting) and each grasp drawn as a parallel-jaw "U".
+* Keep the camera flags identical between the two commands or the figures will not align.
+* `grasp_teaser.py` uses **one friction coefficient** (`--mu 0.5`) and a **Robotiq 2F-140**
+  (`--gripper robotiq140`, 14 cm opening; `franka` for 8 cm). Its grasps pass antipodal
+  sampling + force closure but are **not collision-checked** unless `--collision_free`
+  is given (in this dense bin that leaves 19 grasps on 7 objects) — caption accordingly.
+* For small printed figures: `--line_width` (rod thickness), `--per_object`,
+  `--colour` (single-colour variant), `--max_grasp_width` and `--max_tilt` (drop
+  odd-looking grasps), `--keep_table`.
+* `material_teaser.py --masks <...corrected_masks.npz>` renders CVAT-corrected labels
+  instead of the raw predictions.
 
 ---
 
