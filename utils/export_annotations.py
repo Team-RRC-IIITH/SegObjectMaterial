@@ -148,9 +148,21 @@ def main():
     rest = {p["name"]: p for p in meta["parts"] if p.get("rest")}
     anns, manifest, n_rle, ious = [], {}, 0, []
 
-    def add(uid, mask, material, conf, kind, oi, part_name):
-        nonlocal n_rle
-        seg, crowd, iou = encode(mask, args.poly_max_px)
+    # Smoothed masks (utils/smooth_masks.py) carry their fitted B-spline curves. Export
+    # those directly as sub-pixel polygons: re-tracing the rasterised mask would hand
+    # CVAT a pixel staircase again and undo the smoothing.
+    curves = meta.get("polygons")
+    n_curve = 0
+
+    def add(uid, mask, material, conf, kind, oi, part_name, curve=None):
+        nonlocal n_rle, n_curve
+        if curve and not any(c["hole"] for c in curve):
+            seg = [np.asarray(c["points"], float).ravel().tolist() for c in curve if len(c["points"]) >= 3]
+            back = mask_utils.decode(mask_utils.merge(mask_utils.frPyObjects(seg, H, W))) > 0
+            seg, crowd, iou = seg, 0, float((back & mask).sum() / max((back | mask).sum(), 1))
+            n_curve += 1
+        else:
+            seg, crowd, iou = encode(mask, args.poly_max_px)
         n_rle += crowd
         ious.append(iou)
         if material not in cat_id:
@@ -169,14 +181,16 @@ def main():
         r = rest.get(name)
         if r is None:
             raise SystemExit(f"{name} has no rest region -- rerun the 2D script with --fill_rest")
-        add(f"o{oi}", om, r["material"], r["confidence"], "object", oi, "")
+        add(f"o{oi}", om, r["material"], r["confidence"], "object", oi, "",
+            curve=curves["objects"][oi] if curves else None)
     k = {}
-    for p, pm in zip(meta["parts"], z["part_masks"]):
+    for ri, (p, pm) in enumerate(zip(meta["parts"], z["part_masks"])):
         if p.get("rest"):
             continue
         oi = obj_idx[p["name"]]
         k[oi] = k.get(oi, 0) + 1
-        add(f"p{oi}_{k[oi]}", pm, p["material"], p["confidence"], "part", oi, p["concept"])
+        add(f"p{oi}_{k[oi]}", pm, p["material"], p["confidence"], "part", oi, p["concept"],
+            curve=curves["parts"][ri] if curves else None)
 
     coco = dict(
         info=dict(description="SegObjectMaterial part+material predictions",
@@ -197,6 +211,8 @@ def main():
               open(os.path.join(args.out_dir, "export_manifest.json"), "w"), indent=1)
 
     n_obj = sum(a["attributes"]["kind"] == "object" for a in anns)
+    if curves:
+        print(f"  {n_curve} shapes exported from fitted B-spline curves (sub-pixel)")
     print(f"{file_name}: {n_obj} objects + {len(anns) - n_obj} parts -> {out}\n"
           f"  {len(anns) - n_rle} polygons (min IoU {min(ious):.3f}), {n_rle} RLE masks "
           f"(real holes, or outline off by > {args.poly_max_px:g} px)\n"
