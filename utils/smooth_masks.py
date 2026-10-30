@@ -32,6 +32,14 @@ Deviations from the paper, all forced or unspecified there:
 -> results/smoothing/<scene>_<frame>/: smoothed <stem>_masks.npz (same schema, so
    export_annotations.py / part_material_pointcloud.py --masks accept it), figures,
    and metrics against the GraspClutter6D ground-truth masks.
+
+--parts_only smooths the PART masks and leaves the OBJECT masks exactly as given.
+Use it when the objects are already ground truth (GC6D mask_visib/): smoothing a GT
+mask can only move it away from GT. Parts that tile their object (PartCATSeg) are
+re-tiled afterwards -- see tile_parts -- because smoothing each part on its own
+lets neighbours overlap, leave gaps, and spill outside the object.
+Writes parts_before_after.png and part metrics instead of the object evaluation,
+and also works on --image runs (no GT needed).
 """
 
 import argparse
@@ -310,6 +318,92 @@ def describe(mask, gt):
     return d
 
 
+def tile_parts(obj, raw, smooth):
+    """
+    Turn independently smoothed parts back into a clean tiling of their object.
+
+    Smoothing each part separately breaks three invariants the raw parts had: two
+    neighbours' curves overlap, or both retract and leave a gap, and a curve near
+    the object edge pokes outside the object (measured on PartCATSeg parts of
+    scene 000000: 876 px outside, 595 px in two parts). Fix: every pixel of the
+    object that ANY part held -- before or after smoothing -- goes to the part
+    with the largest signed distance to its smoothed boundary (inside > 0, outside
+    < 0). So a contested pixel goes to the part it lies deeper in, a gap pixel to
+    the nearest smoothed curve, i.e. a shared boundary lands midway between the two
+    smoothed curves; nothing leaves the object; raw-uncovered pixels (rest) stay rest.
+    A part whose smoothing removed it entirely keeps its raw pixels.
+    """
+    if not raw:
+        return []
+    ys, xs = np.where(obj)
+    sl = (slice(ys.min(), ys.max() + 1), slice(xs.min(), xs.max() + 1))
+    o = obj[sl]
+    sd = np.empty((len(raw),) + o.shape, np.float32)
+    for k, sm in enumerate(smooth):
+        m = np.pad(sm[sl], 1).astype(np.uint8)
+        if not m.any():
+            sd[k] = -np.inf
+            continue
+        inside = cv2.distanceTransform(m, cv2.DIST_L2, 3)
+        outside = cv2.distanceTransform(1 - m, cv2.DIST_L2, 3)
+        sd[k] = (inside - outside)[1:-1, 1:-1]
+    held = o & (np.any([r[sl] for r in raw], 0) | np.any([m[sl] for m in smooth], 0))
+    lab = np.where(held, sd.argmax(0), -1)
+    for k, r in enumerate(raw):
+        if not (lab == k).any():
+            lab[r[sl] & o] = k
+    out = []
+    for k in range(len(raw)):
+        full = np.zeros_like(obj)
+        full[sl] = lab == k
+        out.append(full)
+    return out
+
+
+def parts_figure(rgb, objs, labels, raw, final, owner, out, stem, max_objects=16):
+    """Per object: raw part boundaries (red) vs smoothed + re-tiled ones (green)."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.patheffects as pe
+    import matplotlib.pyplot as plt
+    from matplotlib.lines import Line2D
+
+    halo = [pe.Stroke(linewidth=4, foreground="black", alpha=0.7), pe.Normal()]
+    show = [i for i in range(len(objs)) if any(o == i for o in owner)][:max_objects]
+    cols = 4
+    rows = int(np.ceil(len(show) / cols))
+    fig, axes = plt.subplots(rows, cols, figsize=(5 * cols, 4.6 * rows))
+    for ax in np.ravel(axes):
+        ax.axis("off")
+    H, W = objs[0].shape
+    for ax, i in zip(np.ravel(axes), show):
+        ys, xs = np.where(objs[i])
+        pad = 20
+        y0, y1 = max(0, ys.min() - pad), min(H, ys.max() + pad)
+        x0, x1 = max(0, xs.min() - pad), min(W, xs.max() + pad)
+        ax.imshow(rgb[y0:y1, x0:x1])
+        mine = [k for k, o in enumerate(owner) if o == i]
+        for masks, colour, lw in ((raw, "#ff2d55", 1.6), (final, "#30d158", 1.8)):
+            for k in mine:
+                cnts, _ = cv2.findContours(masks[k][y0:y1, x0:x1].astype(np.uint8),
+                                           cv2.RETR_CCOMP, cv2.CHAIN_APPROX_NONE)
+                for c in cnts:
+                    c = np.vstack([c.reshape(-1, 2), c[:1, 0]])
+                    ax.plot(c[:, 0], c[:, 1], color=colour, lw=lw, path_effects=halo)
+        changed = sum((raw[k] ^ final[k]).sum() for k in mine) / max(objs[i].sum(), 1)
+        ax.set_title(f"{i}: {labels[i] or 'object'} -- {len(mine)} parts, "
+                     f"{100 * changed:.1f}% px moved", fontsize=11)
+    fig.legend(handles=[Line2D([], [], color="#ff2d55", lw=4, label="raw part boundaries"),
+                        Line2D([], [], color="#30d158", lw=4, label="smoothed + re-tiled")],
+               loc="lower center", ncol=2, fontsize=13)
+    fig.suptitle("Part boundary smoothing (FastSmoothSAM), objects unchanged", fontsize=15)
+    plt.tight_layout(rect=[0, 0.04, 1, 0.97])
+    png = os.path.join(out, f"{stem}_parts_before_after.png")
+    plt.savefig(png, dpi=100)
+    plt.close(fig)
+    return png
+
+
 # ---------------------------------------------------------------------------- main
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -331,14 +425,24 @@ def main():
     ap.add_argument("--output_suffix", default="", help="e.g. _paper, to keep runs side by side")
     ap.add_argument("--poly_eps", type=float, default=0.35,
                     help="max deviation (px) of the exported polygon from the fitted curve")
+    ap.add_argument("--run_dir", default=None,
+                    help="write straight into this directory instead of <output_dir>/<scene>_<frame>")
+    ap.add_argument("--parts_only", action="store_true",
+                    help="smooth part masks only; object masks are kept as given (use with GT "
+                         "objects). Parts are re-tiled so they stay inside their object without "
+                         "overlaps or gaps")
     args = ap.parse_args()
 
+    from utils.export_annotations import source_rgb
     z = np.load(args.masks)
     meta = json.loads(str(z["meta"]))
     scene, fid = meta["scene"], meta["frame_id"]
-    scene_dir = os.path.join(args.data_root, scene)
-    rgb = cv2.cvtColor(cv2.imread(os.path.join(scene_dir, "rgb", f"{fid}.png")), cv2.COLOR_BGR2RGB)
-    out = os.path.join(args.output_dir, f"{scene}_{fid}{args.output_suffix}")
+    if scene is None and not args.parts_only:
+        raise SystemExit("an --image run has no GT to evaluate objects against: add --parts_only")
+    scene_dir = os.path.join(args.data_root, scene) if scene else None
+    rgb = np.asarray(source_rgb(meta, args.data_root)[0])     # crop/upscale of --image runs included
+    name = f"{scene}_{fid}" if scene else os.path.basename(args.masks).split("_part_material")[0]
+    out = args.run_dir or os.path.join(args.output_dir, f"{name}{args.output_suffix}")
     os.makedirs(out, exist_ok=True)
 
     t0 = time.time()
@@ -348,12 +452,27 @@ def main():
     debug = {}
     t0 = time.time()
     obj_curves, part_curves = [[] for _ in obj_masks], [[] for _ in part_masks]
-    sm_obj = np.stack([smooth_mask(m, edges, args, debug=debug if i == 0 else None, curves=obj_curves[i])
-                       for i, m in enumerate(obj_masks)])
-    sm_part = np.stack([smooth_mask(m, edges, args, curves=part_curves[i])
-                        for i, m in enumerate(part_masks)])
+    if args.parts_only:
+        # objects untouched: no curves, so export_annotations traces the given masks
+        sm_obj = obj_masks.copy()
+        sm_part = np.stack([m if p.get("rest") else smooth_mask(m, edges, args, curves=part_curves[i])
+                            for i, (p, m) in enumerate(zip(meta["parts"], part_masks))])
+        names = meta["objects"]
+        owner = [names.index(p["name"]) for p in meta["parts"]]
+        for oi, om in enumerate(obj_masks):
+            idx = [r for r, p in enumerate(meta["parts"]) if owner[r] == oi and not p.get("rest")]
+            for r, m in zip(idx, tile_parts(om, [part_masks[r] for r in idx], [sm_part[r] for r in idx])):
+                if not np.array_equal(m, sm_part[r]):
+                    part_curves[r] = []      # curve no longer matches the re-tiled mask: export traces it
+                sm_part[r] = m
+        n_masks = sum(not p.get("rest") for p in meta["parts"])
+    else:
+        sm_obj = np.stack([smooth_mask(m, edges, args, debug=debug if i == 0 else None, curves=obj_curves[i])
+                           for i, m in enumerate(obj_masks)])
+        sm_part = np.stack([smooth_mask(m, edges, args, curves=part_curves[i])
+                            for i, m in enumerate(part_masks)])
+        n_masks = len(obj_masks) + len(part_masks)
     t_fit = time.time() - t0
-    n_masks = len(obj_masks) + len(part_masks)
     print(f"[smooth] {n_masks} masks in {t_fit:.2f} s ({1000 * t_fit / n_masks:.0f} ms/mask) + Canny {t_canny:.2f} s")
 
     # the "rest" regions = object minus its parts: recompute from the smoothed masks
@@ -372,6 +491,34 @@ def main():
     stem = os.path.basename(args.masks).replace("_masks.npz", "")
     npz = os.path.join(out, f"{stem}_smoothed_masks.npz")
     np.savez_compressed(npz, object_masks=sm_obj, part_masks=sm_part, meta=json.dumps(meta_out, default=str))
+
+    if args.parts_only:
+        # No GT for parts, so report how much the boundaries moved and how much
+        # smoother they got (same curvature / vertex measures as the object table).
+        keys = ["mean_curvature", "curvature_var", "polygon_vertices"]
+        rows, before, after = [], [], []
+        for r, p in enumerate(meta["parts"]):
+            if p.get("rest") or not part_masks[r].any() or not sm_part[r].any():
+                continue
+            b, a = describe(part_masks[r], None), describe(sm_part[r], None)
+            moved = float((part_masks[r] ^ sm_part[r]).sum() / part_masks[r].sum())
+            rows.append(dict(object=p["name"], part=p["concept"], raw=b, smoothed=a, px_moved=moved))
+            before.append(b); after.append(a)
+        summ = {src: {k: float(np.mean([v[k] for v in vals])) for k in keys}
+                for src, vals in (("raw", before), ("smoothed", after))}
+        summ["px_moved"] = float(np.mean([r["px_moved"] for r in rows])) if rows else 0.0
+        json.dump(dict(summary=summ, parts=rows, timing=dict(canny_s=t_canny, fit_s=t_fit, masks=n_masks)),
+                  open(os.path.join(out, "metrics.json"), "w"), indent=1)
+        print(f"\n{'parts':10s} " + " ".join(f"{k:>16s}" for k in keys))
+        for src in ("raw", "smoothed"):
+            print(f"{src:10s} " + " ".join(f"{summ[src][k]:16.4f}" for k in keys))
+        print(f"mean fraction of each part's pixels that changed: {100 * summ['px_moved']:.1f}%")
+        labels = meta.get("object_labels") or [""] * len(names)
+        png = parts_figure(rgb, list(obj_masks), labels, list(part_masks), list(sm_part),
+                           [o if not p.get("rest") else -1 for o, p in zip(owner, meta["parts"])],
+                           out, stem)
+        print(f"\nwrote {npz}\nwrote {png}\nwrote {out}/metrics.json")
+        return
 
     # ---- evaluation against GT visible masks (objects only; parts have no GT)
     rows = []

@@ -10,6 +10,8 @@ and writes, into --out_dir:
     cvat_labels.json           paste into CVAT's label constructor ("Raw") BEFORE
                                uploading, so the attributes exist on every label
     export_manifest.json       uid -> original prediction, for import_annotations.py
+    <stem>_cvat.zip            images/ + annotations/ + cvat_labels.json: the file to upload
+                               (CVAT's COCO 1.0 import takes this zip, not the folder)
 
 Design:
   * category = MATERIAL. Changing a material is the most common fix, and in CVAT a
@@ -193,7 +195,9 @@ def main():
             curve=curves["parts"][ri] if curves else None)
 
     coco = dict(
-        info=dict(description="SegObjectMaterial part+material predictions",
+        # info keeps exactly the keys of the exports already imported into CVAT
+        info=dict(description="SegObjectMaterial part+material predictions "
+                              f"(parts: {meta.get('part_source', 'unknown')})",
                   source=os.path.abspath(args.masks)),
         licenses=[],
         categories=[dict(id=cat_id[n], name=n, supercategory="") for n in names],
@@ -210,14 +214,23 @@ def main():
                    classes=names, annotations=manifest),
               open(os.path.join(args.out_dir, "export_manifest.json"), "w"), indent=1)
 
+    # The upload: same layout as the zips already imported successfully
+    # (results/cvat/*_cvat.zip): images/, annotations/instances_default.json, cvat_labels.json.
+    import zipfile
+    zip_path = os.path.join(args.out_dir, f"{os.path.splitext(file_name)[0]}_cvat.zip")
+    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
+        for rel in (f"images/{file_name}", "annotations/instances_default.json", "cvat_labels.json"):
+            zf.write(os.path.join(args.out_dir, rel), rel)
+
     n_obj = sum(a["attributes"]["kind"] == "object" for a in anns)
     if curves:
         print(f"  {n_curve} shapes exported from fitted B-spline curves (sub-pixel)")
-    print(f"{file_name}: {n_obj} objects + {len(anns) - n_obj} parts -> {out}\n"
+    print(f"{file_name}: {n_obj} objects + {len(anns) - n_obj} parts "
+          f"(parts from {meta.get('part_source', 'unknown')}) -> {out}\n"
           f"  {len(anns) - n_rle} polygons (min IoU {min(ious):.3f}), {n_rle} RLE masks "
           f"(real holes, or outline off by > {args.poly_max_px:g} px)\n"
-          f"  CVAT: create task with labels from cvat_labels.json, upload images/{file_name}, "
-          f"then Actions -> Upload annotations -> COCO 1.0")
+          f"  CVAT: create task with labels from cvat_labels.json (Raw), upload images/{file_name}, "
+          f"then Actions -> Upload annotations -> COCO 1.0 -> {os.path.basename(zip_path)}")
 
 
 if __name__ == "__main__":

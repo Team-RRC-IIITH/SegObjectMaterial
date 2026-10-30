@@ -37,6 +37,8 @@ from utils.part_common import (DEFAULT_CONCEPTS, classify_parts,
                                detect_objects_sam3, extract_part_masks,
                                load_frame_objects, load_sam3,
                                release_cuda_memory)
+from utils.part_partcatseg import (add_partcatseg_args, extract_part_masks_partcatseg,
+                                   partcatseg_kwargs)
 from utils.scene_paths import resolve_scene_path
 
 
@@ -93,6 +95,9 @@ def main():
     ap.add_argument("--object_source", choices=["gt", "sam3"], default="gt",
                     help="gt = GraspClutter6D ground-truth masks; "
                          "sam3 = detect objects with SAM 3 (works without annotations)")
+    ap.add_argument("--gt_mask_dir", default="mask_visib", choices=["mask_visib", "mask"],
+                    help="GT object masks: mask_visib = visible pixels (default); "
+                         "mask = amodal, includes occluded pixels, so objects overlap")
     ap.add_argument("--object_prompt", default="item",
                     help="SAM 3 concept for objects. Use a concrete singular noun: "
                          "'objects' scores 0.490 and returns nothing at threshold 0.5")
@@ -102,6 +107,10 @@ def main():
     ap.add_argument("--level", choices=["part", "object"], default="part",
                     help="part = SAM 3 parts inside each object; "
                          "object = classify whole objects, no part stage")
+    ap.add_argument("--part_source", choices=["fixed", "partcatseg"], default="fixed",
+                    help="fixed = SAM 3 with --concepts; partcatseg = PartCATSeg parts. "
+                         "(For Qwen3-VL-named parts, run part_material_image.py --save_masks "
+                         "and pass --masks.)")
     ap.add_argument("--include_objects", dest="include_objects", action="store_true", default=True,
                     help="also emit each object's points in grey as context (default on)")
     ap.add_argument("--no_include_objects", dest="include_objects", action="store_false")
@@ -110,6 +119,7 @@ def main():
                          "back-project exactly those masks and labels. No model runs, no GPU, "
                          "and the cloud matches the 2D figure 1:1")
     ap.add_argument("--output_dir", default="results/partmaterial")
+    add_partcatseg_args(ap)
     args = ap.parse_args()
 
     cfg = tomli.load(open(args.config, "rb"))
@@ -130,7 +140,7 @@ def main():
               f"{sum(not p.get('rest') for p in parts)} parts, "
               f"{sum(bool(p.get('rest')) for p in parts)} rest regions -- no models run")
     elif args.object_source == "gt":
-        rgb, objs = load_frame_objects(scene_dir, args.frame_id)
+        rgb, objs = load_frame_objects(scene_dir, args.frame_id, mask_dir=args.gt_mask_dir)
         models = None
     else:
         rgb, _ = load_frame_objects(scene_dir, args.frame_id, min_area=10**9)  # rgb only
@@ -144,6 +154,17 @@ def main():
 
     if args.masks:
         pass                    # parts (and rest regions) came from the .npz
+    elif args.level == "part" and args.part_source == "partcatseg":
+        models = None           # PartCATSeg runs in its own process; drop SAM 3 first
+        release_cuda_memory()
+        parts, _ = extract_part_masks_partcatseg(
+            rgb, objs, max_parts_per_object=args.max_parts,
+            work_dir=args.partcatseg_dir or os.path.join(args.output_dir, "partcatseg",
+                                                         f"{args.scene}_{args.frame_id}"),
+            **partcatseg_kwargs(args))
+        if not parts:
+            raise SystemExit("PartCATSeg kept no parts -- lower --partcatseg_min_score "
+                             "or --partcatseg_min_part_frac")
     elif args.level == "part":
         parts = extract_part_masks(rgb, objs, concepts=args.concepts,
                                    score_threshold=args.score_threshold,
@@ -170,7 +191,7 @@ def main():
             classes_json=args.classes))
 
     cam = json.load(open(resolve_scene_path(scene_dir, args.camera_json, "--camera_json")))
-    entry = cam.get(args.frame_id) or cam[str(int(args.frame_id))]
+    entry = cam.get(args.frame_id) or cam[str(int(args.frame_id)) if args.frame_id.isdigit() else args.frame_id]
     depth_dir = resolve_scene_path(scene_dir, args.depth_folder, "--depth_folder")
     depth = load_depth_meters(os.path.join(depth_dir, f"{args.frame_id}.png"),
                               entry.get("depth_scale", 1.0))
@@ -238,7 +259,7 @@ def main():
                               if args.include_objects and n_obj_pts else {})},
                    parts=report,
                    frame=args.frame_id, scene=args.scene,
-                   camera_slot=int(args.frame_id) % 4),
+                   camera_slot=int(args.frame_id) % 4 if args.frame_id.isdigit() else None),
               open(legend, "w"), indent=1, default=float)
     print(f"\nwrote {len(points)} points to {ply}\nwrote {legend}")
 

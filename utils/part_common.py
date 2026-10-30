@@ -332,13 +332,21 @@ def classify_parts(rgb, parts, config, verbose=True):
     return parts, names
 
 
-def load_frame_objects(scene_dir, frame_id, min_area=2000):
-    """RGB plus every GT object mask for one frame."""
+def load_frame_objects(scene_dir, frame_id, min_area=2000, mask_dir="mask_visib"):
+    """
+    RGB plus every GT object mask for one frame.
+
+    mask_visib/ (default) holds the VISIBLE pixels of each object; mask/ is
+    AMODAL -- it includes the parts hidden behind other objects. Amodal masks
+    overlap, so an occluded box's mask runs across the mug in front of it and
+    its parts and materials get painted onto the mug. On scene 000000 one object
+    is only 19 % visible: its amodal mask is ~5x the pixels anyone can see.
+    """
     import glob
     import os
     rgb = Image.open(f"{scene_dir}/rgb/{frame_id}.png").convert("RGB")
     objs = []
-    for f in sorted(glob.glob(f"{scene_dir}/mask/{frame_id}_*.png")):
+    for f in sorted(glob.glob(f"{scene_dir}/{mask_dir}/{frame_id}_*.png")):
         m = np.array(Image.open(f).convert("L")) > 127
         if m.sum() >= min_area:
             objs.append((os.path.basename(f), m))
