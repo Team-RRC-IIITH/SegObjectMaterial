@@ -1,0 +1,3 @@
+[submodule "PartCatSeg"]
+	path = PartCatSeg
+	url = https://github.com/Team-RRC-IIITH/PartCatSeg.git
