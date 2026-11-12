@@ -3,7 +3,7 @@ Material segmentation using foundation models, for robotic grasping.
 The end goal is a **part and material-segmented point cloud of cluttered tabletop scenes**.
 
 ## Architecture
-![image](./assests/teaser_v1.png)
+![image](./assests/arch_v5.png)
 
 *Full pipeline — data, serialization, training, inference. For the inference-only
 part+material flow, see [section 6](#6-part-level-material-sam-3).*
@@ -112,6 +112,9 @@ Each (dataset x pipeline) pair writes to its **own** cache directory — a 768-d
 and a 1024-d cache are not interchangeable.
 
 ```bash
+# cloning along with the PartCatSeg portion
+git clone --recurse-submodules https://github.com/Team-RRC-IIITH/SegObjectMaterial.git
+
 tmux new -s Segmaterial
 
 # Apple DMS, base pipeline
