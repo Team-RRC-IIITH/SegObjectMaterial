@@ -283,7 +283,7 @@ if __name__ == "__main__":
                              "DMS_config_latest_models_lmf), so heads never overwrite each other")
     parser.add_argument("--classes", type=str, default=None,
                         help="JSON with {'names': [...]} so per-class rows are named, not numbered.")
-    parser.add_argument("--fusion", type=str, default="auto", choices=["auto", "gated", "mlp", "lmf"],
+    parser.add_argument("--fusion", type=str, default="auto", choices=["auto", "gated", "mlp", "lmf", "conv1x1"],
                         help="Head type. auto (default) reads it from the checkpoint.")
     parser.add_argument("--split_mode", type=str, default="auto",
                         choices=["auto", "stratified_group", "random"],
