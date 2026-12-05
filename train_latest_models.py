@@ -429,7 +429,7 @@ if __name__ == "__main__":
         "--fusion",
         type=str,
         default=None,
-        choices=["gated", "mlp", "lmf"],
+        choices=["gated", "mlp", "lmf", "conv1x1"],
         help="'gated' = cross-modal gated head; 'mlp' = original concat+MLP head; "
              "'lmf' = low-rank multimodal fusion (rank/hidden/modality_dropout from [model])",
     )
